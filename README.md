@@ -1,5 +1,7 @@
 # FastCull
 
+[![CI](https://github.com/ventus34/FastCull/actions/workflows/ci.yml/badge.svg)](https://github.com/ventus34/FastCull/actions/workflows/ci.yml)
+
 Minimalist, zero-latency photo culling application for macOS 14.0+ (Sonoma / Sequoia), inspired by FastStone Image Viewer's keyboard-driven workflow.
 
 ## Features
@@ -49,4 +51,14 @@ swift test --disable-xctest --enable-swift-testing \
 # Build release app bundle (build/FastCull.app)
 ./scripts/build-app.sh
 open build/FastCull.app
+```
+
+## CI/CD & Releases
+
+- **CI ([ci.yml](.github/workflows/ci.yml))**: Runs `swift test --enable-swift-testing`, builds `FastCull.app`, verifies `codesign`, and uploads `FastCull-macos.zip` as a workflow artifact on every push/PR to `main`.
+- **Releases ([release.yml](.github/workflows/release.yml))**: Pushing a version tag (`v*`) builds a Universal Binary (`arm64` + `x86_64`), packages `.zip` and `.dmg` installers with `SHA256SUMS.txt`, and publishes a GitHub Release:
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
 ```

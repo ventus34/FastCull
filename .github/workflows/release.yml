@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Universal Release
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain versions
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Run unit tests
+        run: swift test --enable-swift-testing
+
+      - name: Build Universal FastCull.app
+        env:
+          APP_BUILD: ${{ github.run_number }}
+          SWIFT_BUILD_FLAGS: "--arch arm64 --arch x86_64"
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+          APP_VERSION="$VERSION" ./scripts/build-app.sh
+
+      - name: Verify universal binary and signature
+        run: |
+          lipo -info build/FastCull.app/Contents/MacOS/FastCull
+          codesign --verify --deep --strict build/FastCull.app
+          codesign -d --entitlements - --xml build/FastCull.app
+
+      - name: Package .zip and .dmg
+        run: |
+          ZIP_NAME="FastCull-${APP_VERSION}-macos-universal.zip"
+          DMG_NAME="FastCull-${APP_VERSION}-macos-universal.dmg"
+
+          ditto -c -k --sequesterRsrc --keepParent build/FastCull.app "build/$ZIP_NAME"
+
+          STAGING_DIR="build/dmg-staging"
+          rm -rf "$STAGING_DIR"
+          mkdir -p "$STAGING_DIR"
+          cp -R build/FastCull.app "$STAGING_DIR/"
+          ln -s /Applications "$STAGING_DIR/Applications"
+
+          hdiutil create \
+            -volname "FastCull" \
+            -srcfolder "$STAGING_DIR" \
+            -ov \
+            -format UDZO \
+            "build/$DMG_NAME"
+
+          rm -rf "$STAGING_DIR"
+
+          (cd build && shasum -a 256 "$ZIP_NAME" "$DMG_NAME" > SHA256SUMS.txt)
+          cat build/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "build/FastCull-${APP_VERSION}-macos-universal.zip" \
+            "build/FastCull-${APP_VERSION}-macos-universal.dmg" \
+            "build/SHA256SUMS.txt" \
+            --title "FastCull ${GITHUB_REF_NAME}" \
+            --generate-notes

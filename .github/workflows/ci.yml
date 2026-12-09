@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Test (macOS)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain versions
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Run unit tests
+        run: swift test --enable-swift-testing
+
+      - name: Build FastCull.app
+        run: ./scripts/build-app.sh
+
+      - name: Verify signature and entitlements
+        run: |
+          codesign --verify --deep --strict build/FastCull.app
+          codesign -d --entitlements - --xml build/FastCull.app
+
+      - name: Package zip artifact
+        run: ditto -c -k --sequesterRsrc --keepParent build/FastCull.app build/FastCull-macos.zip
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FastCull-macos
+          path: build/FastCull-macos.zip
+          retention-days: 14

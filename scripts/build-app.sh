@@ -22,6 +22,14 @@ mkdir -p "$MACOS_DIR"
 cp "$BIN_PATH" "$MACOS_DIR/FastCull"
 cp "$ROOT_DIR/FastCull/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
 
+if [[ -n "${APP_VERSION:-}" ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$CONTENTS_DIR/Info.plist"
+fi
+
+if [[ -n "${APP_BUILD:-}" ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $APP_BUILD" "$CONTENTS_DIR/Info.plist"
+fi
+
 codesign --force --sign - --entitlements "$ROOT_DIR/FastCull/Resources/FastCull.entitlements" "$APP_DIR"
 
 echo "Built $APP_DIR"
