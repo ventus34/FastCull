@@ -4,6 +4,13 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+        type: string
 
 permissions:
   contents: write
@@ -29,8 +36,11 @@ jobs:
         env:
           APP_BUILD: ${{ github.run_number }}
           SWIFT_BUILD_FLAGS: "--arch arm64 --arch x86_64"
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
+          RELEASE_TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          VERSION="${RELEASE_TAG#v}"
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
           APP_VERSION="$VERSION" ./scripts/build-app.sh
 
@@ -69,9 +79,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
+          gh release create "$RELEASE_TAG" \
             "build/FastCull-${APP_VERSION}-macos-universal.zip" \
             "build/FastCull-${APP_VERSION}-macos-universal.dmg" \
             "build/SHA256SUMS.txt" \
-            --title "FastCull ${GITHUB_REF_NAME}" \
+            --target "$GITHUB_SHA" \
+            --title "FastCull ${RELEASE_TAG}" \
             --generate-notes
