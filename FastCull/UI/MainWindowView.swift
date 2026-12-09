@@ -1,0 +1,150 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct MainWindowView: View {
+    let appState: AppState
+
+    private let canvasBackground = Color(red: 26.0 / 255.0, green: 26.0 / 255.0, blue: 26.0 / 255.0)
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                canvasBackground
+                    .ignoresSafeArea()
+
+                mainContent
+
+                if appState.isDropTargeted {
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Color.accentColor.opacity(0.85), lineWidth: 2)
+                        .background(Color.accentColor.opacity(0.08))
+                        .padding(8)
+                        .allowsHitTesting(false)
+                }
+
+                if let toast = appState.toast {
+                    VStack {
+                        toastPill(toast)
+                            .padding(.top, 16)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(.easeOut(duration: 0.16), value: appState.toast?.id)
+
+            StatusBarView(appState: appState)
+        }
+        .background(canvasBackground)
+        .onDrop(
+            of: [.fileURL],
+            isTargeted: Binding(
+                get: { appState.isDropTargeted },
+                set: { appState.isDropTargeted = $0 }
+            ),
+            perform: handleDrop(providers:)
+        )
+        .onAppear {
+            appState.startKeyboardMonitoring()
+        }
+        .onDisappear {
+            appState.stopKeyboardMonitoring()
+        }
+    }
+
+    @ViewBuilder
+    private var mainContent: some View {
+        if appState.currentFolderURL == nil {
+            VStack(spacing: 10) {
+                Image(systemName: "photo.on.rectangle.angled")
+                    .font(.system(size: 36, weight: .light))
+                    .foregroundStyle(.white.opacity(0.35))
+                Text("Drop a folder here or press ⌘O to open")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+        } else if appState.isEmptyFolder {
+            VStack(spacing: 10) {
+                Image(systemName: "checkmark.circle")
+                    .font(.system(size: 38, weight: .light))
+                    .foregroundStyle(.white.opacity(0.45))
+                Text("All done! Folder is empty.")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.78))
+                Text("Press ⌘O or drop another folder to continue")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.45))
+            }
+        } else if appState.currentImageFailed {
+            VStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 36, weight: .light))
+                    .foregroundStyle(.white.opacity(0.45))
+                Text("Unable to load image")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.75))
+                if let name = appState.currentImageURL?.lastPathComponent {
+                    Text(name)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+            }
+        } else {
+            ImageCanvasView(
+                image: appState.currentLoadedImage,
+                imageIdentity: appState.currentImageURL,
+                isZoomed: appState.isZoomedToActualSize,
+                onToggleZoom: {
+                    appState.toggleZoom()
+                }
+            )
+        }
+    }
+
+    private func toastPill(_ toast: ToastMessage) -> some View {
+        Text(toast.text)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(
+                Capsule()
+                    .fill(toast.isError ? Color.red.opacity(0.86) : Color.black.opacity(0.78))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.white.opacity(toast.isError ? 0.25 : 0.14), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+    }
+
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else {
+            return false
+        }
+
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            let resolvedURL: URL?
+            if let data = item as? Data {
+                resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
+            } else if let url = item as? URL {
+                resolvedURL = url
+            } else if let nsurl = item as? NSURL {
+                resolvedURL = nsurl as URL
+            } else if let str = item as? String {
+                resolvedURL = URL(string: str)
+            } else {
+                resolvedURL = nil
+            }
+
+            guard let url = resolvedURL else { return }
+            Task { @MainActor in
+                appState.handleDroppedURL(url)
+            }
+        }
+        return true
+    }
+}

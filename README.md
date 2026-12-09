@@ -1,1 +1,48 @@
 # FastCull
+
+Minimalist, zero-latency photo culling application for macOS 14.0+ (Sonoma / Sequoia), inspired by FastStone Image Viewer's keyboard-driven workflow.
+
+## Features
+
+- **Instant Keyboard Culling**: Single-keystroke Copy (`C`), Move (`M`), and Trash (`D` / `Backspace`) with optimistic UI updates and immediate advance to the next image.
+- **Color-Managed Rendering**: Decoded via `CGImageSource` with automatic EXIF orientation, preserved source `CGColorSpace` (sRGB, Display P3, AdobeRGB), and `CALayer` trilinear filtering.
+- **Fast RAW Support**: Extracts embedded JPEG previews from `.cr2`, `.cr3`, `.nef`, `.arw`, `.dng`, `.raf`, `.orf`, `.rw2` files for instant culling.
+- **Zero-Latency Preloading**: Sliding-window `NSCache` (512 MB limit) asynchronously preloading `i + 1`, `i + 2`, and `i - 1`.
+- **5 Persistent Target Slots**: Assign and switch between 5 target folders (`1`–`5`, persisted in `UserDefaults`).
+- **Safe File Operations**: Serial `FileOperations` actor preventing rapid-keystroke race conditions, automatic collision suffixing (`_1`, `_2`), and a 50-item `Cmd+Z` undo stack.
+- **1:1 Pixel Zoom & Pan**: Toggle Fit-to-Window ↔ 100% with `Z` or double-click, with smooth click-and-drag panning.
+
+## Keyboard Shortcuts
+
+| Key | Action |
+| --- | --- |
+| `→` / `Space` | Next image |
+| `←` | Previous image |
+| `C` | Copy to active target folder & advance |
+| `M` | Move to active target folder & advance |
+| `D` / `Backspace` | Move to Trash & advance |
+| `T` | Set target folder for active slot |
+| `1` – `5` | Switch active target slot (prompts if empty) |
+| `Cmd + Z` | Undo last Copy, Move, or Trash |
+| `Z` / Double-click | Toggle Fit-to-Window ↔ 100% (1:1) |
+| `Cmd + O` | Open folder |
+
+## Build & Run
+
+```bash
+# Build debug binary
+swift build
+
+# Run unit tests
+swift test
+
+# Run unit tests with Command Line Tools only (without Xcode.app)
+swift test --disable-xctest --enable-swift-testing \
+  -Xswiftc -F -Xswiftc /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
+  -Xlinker -F -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
+  -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks
+
+# Build release app bundle (build/FastCull.app)
+./scripts/build-app.sh
+open build/FastCull.app
+```
