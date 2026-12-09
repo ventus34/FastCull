@@ -2,6 +2,35 @@ import AppKit
 import Foundation
 import Observation
 
+public enum SortField: String, CaseIterable, Identifiable, Sendable {
+    case name
+    case dateModified
+    case dateCreated
+    case fileSize
+    case fileType
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .name: return "Name"
+        case .dateModified: return "Modified"
+        case .dateCreated: return "Created"
+        case .fileSize: return "Size"
+        case .fileType: return "Type"
+        }
+    }
+}
+
+public enum SortDirection: String, Sendable {
+    case ascending
+    case descending
+
+    public var toggled: SortDirection {
+        self == .ascending ? .descending : .ascending
+    }
+}
+
 public struct ToastMessage: Equatable, Identifiable, Sendable {
     public let id: UUID
     public let text: String
@@ -31,6 +60,8 @@ public final class AppState {
 
     public private(set) var targetSlots: [Int: URL] = [:]
     public private(set) var activeSlot: Int = 1
+    public private(set) var sortField: SortField = .name
+    public private(set) var sortDirection: SortDirection = .ascending
     public private(set) var undoStack: [UndoAction] = []
     public private(set) var toast: ToastMessage?
     public var isDropTargeted: Bool = false
@@ -47,6 +78,8 @@ public final class AppState {
     private enum DefaultsKey {
         static let targetSlots = "FastCull.targetSlots"
         static let activeSlot = "FastCull.activeSlot"
+        static let sortField = "FastCull.sortField"
+        static let sortDirection = "FastCull.sortDirection"
     }
 
     public var currentImageURL: URL? {
@@ -73,6 +106,7 @@ public final class AppState {
         self.userDefaults = userDefaults
         self.folderPicker = folderPicker ?? Self.defaultFolderPicker
         loadPersistedSlots()
+        loadPersistedSort()
     }
 
     private static func defaultFolderPicker(title: String, message: String?) -> URL? {
@@ -117,6 +151,22 @@ public final class AppState {
         userDefaults.set(rawDict, forKey: DefaultsKey.targetSlots)
     }
 
+    private func loadPersistedSort() {
+        if let rawField = userDefaults.string(forKey: DefaultsKey.sortField),
+           let field = SortField(rawValue: rawField) {
+            sortField = field
+        }
+        if let rawDirection = userDefaults.string(forKey: DefaultsKey.sortDirection),
+           let direction = SortDirection(rawValue: rawDirection) {
+            sortDirection = direction
+        }
+    }
+
+    private func persistSort() {
+        userDefaults.set(sortField.rawValue, forKey: DefaultsKey.sortField)
+        userDefaults.set(sortDirection.rawValue, forKey: DefaultsKey.sortDirection)
+    }
+
     // MARK: - Folder Opening & Drag-and-Drop
 
     public func openFolderPicker() {
@@ -146,7 +196,13 @@ public final class AppState {
         do {
             contents = try fm.contentsOfDirectory(
                 at: standardizedFolder,
-                includingPropertiesForKeys: [.isDirectoryKey, .isHiddenKey, .fileSizeKey],
+                includingPropertiesForKeys: [
+                    .isDirectoryKey,
+                    .isHiddenKey,
+                    .fileSizeKey,
+                    .contentModificationDateKey,
+                    .creationDateKey
+                ],
                 options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
             )
         } catch {
@@ -166,9 +222,7 @@ public final class AppState {
             return ImageFormat.isSupported(url)
         }
 
-        let sorted = filtered.sorted { lhs, rhs in
-            lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent) == .orderedAscending
-        }.map { $0.standardizedFileURL }
+        let sorted = sortedURLs(filtered.map { $0.standardizedFileURL })
 
         undoStack.removeAll()
         loadTask?.cancel()
@@ -274,6 +328,123 @@ public final class AppState {
     public func toggleZoom() {
         guard currentLoadedImage != nil else { return }
         isZoomedToActualSize.toggle()
+    }
+
+    // MARK: - Sorting
+
+    public func setSortField(_ field: SortField) {
+        guard field != sortField else { return }
+        sortField = field
+        persistSort()
+        resortCurrentImages()
+    }
+
+    public func toggleSortDirection() {
+        sortDirection = sortDirection.toggled
+        persistSort()
+        resortCurrentImages()
+    }
+
+    public func setSort(field: SortField, direction: SortDirection) {
+        guard field != sortField || direction != sortDirection else { return }
+        sortField = field
+        sortDirection = direction
+        persistSort()
+        resortCurrentImages()
+    }
+
+    private func resortCurrentImages() {
+        guard !images.isEmpty else { return }
+        let selectedURL = currentImageURL
+        images = sortedURLs(images)
+        if let selectedURL,
+           let newIndex = images.firstIndex(where: { $0 == selectedURL || $0.path == selectedURL.path }) {
+            currentIndex = newIndex
+        } else {
+            currentIndex = 0
+        }
+
+        let snapshotURLs = images
+        let snapshotIndex = currentIndex
+        let loader = imageLoader
+        Task {
+            await loader.updatePreloadWindow(urls: snapshotURLs, currentIndex: snapshotIndex)
+        }
+    }
+
+    private struct SortEntry {
+        let url: URL
+        let name: String
+        let dateModified: Date
+        let dateCreated: Date
+        let fileSize: Int
+        let fileType: String
+    }
+
+    private func sortedURLs(_ urls: [URL]) -> [URL] {
+        let ascending = sortDirection == .ascending
+        let field = sortField
+
+        if field == .name {
+            return urls.sorted { lhs, rhs in
+                let cmp = lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent)
+                return ascending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+            }
+        }
+
+        let keys: Set<URLResourceKey> = {
+            switch field {
+            case .name, .fileType: return []
+            case .dateModified: return [.contentModificationDateKey]
+            case .dateCreated: return [.creationDateKey]
+            case .fileSize: return [.fileSizeKey]
+            }
+        }()
+
+        let entries: [SortEntry] = urls.map { url in
+            let values = keys.isEmpty ? nil : (try? url.resourceValues(forKeys: keys))
+            return SortEntry(
+                url: url,
+                name: url.lastPathComponent,
+                dateModified: values?.contentModificationDate ?? .distantPast,
+                dateCreated: values?.creationDate ?? .distantPast,
+                fileSize: values?.fileSize ?? 0,
+                fileType: url.pathExtension.lowercased()
+            )
+        }
+
+        return entries.sorted { lhs, rhs in
+            let primary: ComparisonResult
+            switch field {
+            case .name:
+                primary = lhs.name.localizedStandardCompare(rhs.name)
+            case .dateModified:
+                if lhs.dateModified == rhs.dateModified {
+                    primary = .orderedSame
+                } else {
+                    primary = lhs.dateModified < rhs.dateModified ? .orderedAscending : .orderedDescending
+                }
+            case .dateCreated:
+                if lhs.dateCreated == rhs.dateCreated {
+                    primary = .orderedSame
+                } else {
+                    primary = lhs.dateCreated < rhs.dateCreated ? .orderedAscending : .orderedDescending
+                }
+            case .fileSize:
+                if lhs.fileSize == rhs.fileSize {
+                    primary = .orderedSame
+                } else {
+                    primary = lhs.fileSize < rhs.fileSize ? .orderedAscending : .orderedDescending
+                }
+            case .fileType:
+                primary = lhs.fileType.localizedStandardCompare(rhs.fileType)
+            }
+
+            if primary != .orderedSame {
+                return ascending ? (primary == .orderedAscending) : (primary == .orderedDescending)
+            }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }.map(\.url)
     }
 
     // MARK: - Target Slots

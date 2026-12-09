@@ -26,9 +26,17 @@ struct StatusBarView: View {
 
                 Spacer(minLength: 80)
 
-                // Right: Target folder slots 1-5
-                slotStrip
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                // Right: Sort controls + Target folder slots 1-5
+                HStack(spacing: 8) {
+                    sortControl
+
+                    Rectangle()
+                        .fill(Color.white.opacity(0.12))
+                        .frame(width: 1, height: 14)
+
+                    slotStrip
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .padding(.horizontal, 12)
         }
@@ -82,6 +90,50 @@ struct StatusBarView: View {
             Text("No folder open")
                 .font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.45))
+        }
+    }
+
+    private var sortControl: some View {
+        HStack(spacing: 2) {
+            Menu {
+                ForEach(SortField.allCases) { field in
+                    Button {
+                        appState.setSortField(field)
+                    } label: {
+                        if appState.sortField == field {
+                            Label(field.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(field.displayName)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 9, weight: .medium))
+                    Text(appState.sortField.displayName)
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .foregroundStyle(.white.opacity(0.85))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Sort by: \(appState.sortField.displayName)")
+
+            Button {
+                appState.toggleSortDirection()
+            } label: {
+                Image(systemName: appState.sortDirection == .ascending ? "arrow.up" : "arrow.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.82))
+                    .frame(width: 20, height: 18)
+                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+            }
+            .buttonStyle(.plain)
+            .help(appState.sortDirection == .ascending ? "Sort Ascending (click to toggle)" : "Sort Descending (click to toggle)")
         }
     }
 

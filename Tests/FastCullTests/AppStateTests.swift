@@ -309,6 +309,95 @@ final class AppStateTests {
         #expect(!state.currentImageFailed)
     }
 
+    @Test
+    func sortByNameSizeDateModifiedAndType() throws {
+        let smallJPG = sourceDir.appendingPathComponent("b_small.jpg")
+        let mediumPNG = sourceDir.appendingPathComponent("a_medium.png")
+        let largeTIFF = sourceDir.appendingPathComponent("c_large.tiff")
+
+        try Data(repeating: 1, count: 100).write(to: smallJPG)
+        try Data(repeating: 2, count: 500).write(to: mediumPNG)
+        try Data(repeating: 3, count: 1000).write(to: largeTIFF)
+
+        let now = Date()
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-300)],
+            ofItemAtPath: mediumPNG.path
+        )
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-100)],
+            ofItemAtPath: largeTIFF.path
+        )
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-200)],
+            ofItemAtPath: smallJPG.path
+        )
+
+        let state = AppState(userDefaults: userDefaults)
+        state.openFolder(sourceDir)
+
+        // Default: Name ascending
+        #expect(state.images.map(\.lastPathComponent) == ["a_medium.png", "b_small.jpg", "c_large.tiff"])
+
+        // Name descending
+        state.toggleSortDirection()
+        #expect(state.images.map(\.lastPathComponent) == ["c_large.tiff", "b_small.jpg", "a_medium.png"])
+
+        // File size ascending / descending
+        state.setSort(field: .fileSize, direction: .ascending)
+        #expect(state.images.map(\.lastPathComponent) == ["b_small.jpg", "a_medium.png", "c_large.tiff"])
+        state.toggleSortDirection()
+        #expect(state.images.map(\.lastPathComponent) == ["c_large.tiff", "a_medium.png", "b_small.jpg"])
+
+        // Date modified ascending / descending
+        state.setSort(field: .dateModified, direction: .ascending)
+        #expect(state.images.map(\.lastPathComponent) == ["a_medium.png", "b_small.jpg", "c_large.tiff"])
+        state.toggleSortDirection()
+        #expect(state.images.map(\.lastPathComponent) == ["c_large.tiff", "b_small.jpg", "a_medium.png"])
+
+        // File type (extension) ascending / descending
+        state.setSort(field: .fileType, direction: .ascending)
+        #expect(state.images.map(\.lastPathComponent) == ["b_small.jpg", "a_medium.png", "c_large.tiff"])
+        state.toggleSortDirection()
+        #expect(state.images.map(\.lastPathComponent) == ["c_large.tiff", "a_medium.png", "b_small.jpg"])
+    }
+
+    @Test
+    func resortingPreservesCurrentViewedImage() throws {
+        let img1 = try writeDummyPNG(named: "a.png", in: sourceDir)
+        let img2 = try writeDummyPNG(named: "b.png", in: sourceDir)
+        let img3 = try writeDummyPNG(named: "c.png", in: sourceDir)
+
+        let state = AppState(userDefaults: userDefaults)
+        state.openFolder(sourceDir)
+        state.nextImage()
+        #expect(state.currentIndex == 1)
+        #expect(state.currentImageURL == img2.standardizedFileURL)
+
+        state.toggleSortDirection()
+        #expect(state.images == [img3.standardizedFileURL, img2.standardizedFileURL, img1.standardizedFileURL])
+        #expect(state.currentImageURL == img2.standardizedFileURL)
+        #expect(state.currentIndex == 1)
+
+        state.nextImage()
+        #expect(state.currentImageURL == img1.standardizedFileURL)
+        #expect(state.currentIndex == 2)
+
+        state.toggleSortDirection()
+        #expect(state.currentImageURL == img1.standardizedFileURL)
+        #expect(state.currentIndex == 0)
+    }
+
+    @Test
+    func sortPreferencesPersistAcrossInstances() {
+        let state = AppState(userDefaults: userDefaults)
+        state.setSort(field: .dateModified, direction: .descending)
+
+        let restored = AppState(userDefaults: userDefaults)
+        #expect(restored.sortField == .dateModified)
+        #expect(restored.sortDirection == .descending)
+    }
+
     // MARK: - Helpers
 
     @discardableResult
