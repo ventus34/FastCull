@@ -23,18 +23,18 @@ struct MainWindowView: View {
                         .allowsHitTesting(false)
                 }
 
-                if let toast = appState.toast {
-                    VStack {
+                VStack {
+                    if let toast = appState.toast {
                         toastPill(toast)
                             .padding(.top, 16)
-                        Spacer()
+                            .transition(.opacity.combined(with: .move(edge: .top)))
                     }
-                    .allowsHitTesting(false)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    Spacer()
                 }
+                .allowsHitTesting(false)
+                .animation(.easeOut(duration: 0.16), value: appState.toast?.id)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(.easeOut(duration: 0.16), value: appState.toast?.id)
 
             StatusBarView(appState: appState)
         }
@@ -95,7 +95,7 @@ struct MainWindowView: View {
         } else {
             ImageCanvasView(
                 image: appState.currentLoadedImage,
-                imageIdentity: appState.currentImageURL,
+                imageIdentity: appState.currentLoadedImageURL,
                 isZoomed: appState.isZoomedToActualSize,
                 onToggleZoom: {
                     appState.toggleZoom()

@@ -24,6 +24,7 @@ public final class AppState {
     public private(set) var images: [URL] = []
     public private(set) var currentIndex: Int = 0
     public private(set) var currentLoadedImage: LoadedImage?
+    public private(set) var currentLoadedImageURL: URL?
     public private(set) var currentImageFailed: Bool = false
     public private(set) var currentFileSize: Int64?
     public var isZoomedToActualSize: Bool = false
@@ -173,6 +174,9 @@ public final class AppState {
         loadTask?.cancel()
         loadTask = nil
 
+        currentLoadedImage = nil
+        currentLoadedImageURL = nil
+        currentImageFailed = false
         currentFolderURL = standardizedFolder
         images = sorted
 
@@ -187,23 +191,20 @@ public final class AppState {
             currentIndex = 0
         }
 
-        let loader = imageLoader
-        Task {
-            await loader.cancelAllAndClearCache()
-        }
-
+        imageLoader.clearCacheSync()
         loadCurrentImage()
     }
 
     // MARK: - Image Loading & Preloading
 
     public func loadCurrentImage() {
-        isZoomedToActualSize = false
         loadTask?.cancel()
         loadTask = nil
 
         guard let url = currentImageURL else {
+            isZoomedToActualSize = false
             currentLoadedImage = nil
+            currentLoadedImageURL = nil
             currentImageFailed = false
             currentFileSize = nil
             return
@@ -217,7 +218,9 @@ public final class AppState {
         let loader = imageLoader
 
         if let cached = loader.cachedImage(for: url) {
+            isZoomedToActualSize = false
             currentLoadedImage = cached
+            currentLoadedImageURL = url
             currentImageFailed = false
             Task {
                 await loader.updatePreloadWindow(urls: snapshotURLs, currentIndex: snapshotIndex)
@@ -225,22 +228,26 @@ public final class AppState {
             return
         }
 
-        currentLoadedImage = nil
         currentImageFailed = false
 
         loadTask = Task { [weak self] in
+            async let preloadTask: Void = loader.updatePreloadWindow(urls: snapshotURLs, currentIndex: snapshotIndex)
             do {
                 let loaded = try await loader.loadImage(at: url)
+                _ = await preloadTask
                 guard !Task.isCancelled, let self, self.currentImageURL == url else { return }
+                self.isZoomedToActualSize = false
                 self.currentLoadedImage = loaded
+                self.currentLoadedImageURL = url
                 self.currentImageFailed = false
                 self.currentFileSize = loaded.fileSize
-                await loader.updatePreloadWindow(urls: snapshotURLs, currentIndex: snapshotIndex)
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled, let self, self.currentImageURL == url else { return }
+                self.isZoomedToActualSize = false
                 self.currentLoadedImage = nil
+                self.currentLoadedImageURL = nil
                 self.currentImageFailed = true
             }
         }

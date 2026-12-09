@@ -261,6 +261,54 @@ final class AppStateTests {
         #expect(state.undoStack.count == 1)
     }
 
+    @Test
+    func navigationKeepsPreviousImageUntilNewImageDecodes() async throws {
+        let first = try writeDummyPNG(named: "1_first.png", in: sourceDir)
+        let second = try writeDummyPNG(named: "2_second.png", in: sourceDir)
+
+        let state = AppState(userDefaults: userDefaults)
+        state.openFolder(sourceDir)
+
+        for _ in 0..<50 where state.currentLoadedImageURL != first.standardizedFileURL {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let firstLoaded = try #require(state.currentLoadedImage)
+        #expect(state.currentLoadedImageURL == first.standardizedFileURL)
+
+        // Evict second image so navigating to it takes the async cache-miss path
+        await state.imageLoader.evict(url: second)
+        state.nextImage()
+
+        // Immediately after navigation (before async decode completes), previous image remains displayed
+        #expect(state.currentImageURL == second.standardizedFileURL)
+        #expect(state.currentLoadedImage != nil)
+        #expect(state.currentLoadedImage?.cgImage === firstLoaded.cgImage)
+        #expect(state.currentLoadedImageURL == first.standardizedFileURL)
+
+        for _ in 0..<50 where state.currentLoadedImageURL != second.standardizedFileURL {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(state.currentLoadedImage != nil)
+        #expect(state.currentLoadedImageURL == second.standardizedFileURL)
+        #expect(state.currentLoadedImage?.cgImage !== firstLoaded.cgImage)
+    }
+
+    @Test
+    func openFolderLoadsFirstImageWithoutCacheClearRace() async throws {
+        let first = try writeDummyPNG(named: "first.png", in: sourceDir)
+
+        let state = AppState(userDefaults: userDefaults)
+        state.openFolder(sourceDir)
+
+        for _ in 0..<50 where state.currentLoadedImageURL != first.standardizedFileURL {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        #expect(state.currentLoadedImage != nil)
+        #expect(state.currentLoadedImageURL == first.standardizedFileURL)
+        #expect(!state.currentImageFailed)
+    }
+
     // MARK: - Helpers
 
     @discardableResult

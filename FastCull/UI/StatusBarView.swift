@@ -51,7 +51,8 @@ struct StatusBarView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
 
-                if let loaded = appState.currentLoadedImage {
+                if let loaded = appState.currentLoadedImage,
+                   appState.currentLoadedImageURL == url {
                     Text("\(loaded.pixelWidth) × \(loaded.pixelHeight)")
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.62))

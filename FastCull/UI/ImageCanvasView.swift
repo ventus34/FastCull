@@ -62,7 +62,9 @@ final class ImageCanvasNSView: NSView {
             "position": NSNull(),
             "frame": NSNull(),
             "contents": NSNull(),
-            "contentsScale": NSNull()
+            "contentsScale": NSNull(),
+            "hidden": NSNull(),
+            "opacity": NSNull()
         ]
         rootLayer.addSublayer(imageLayer)
     }
@@ -80,27 +82,20 @@ final class ImageCanvasNSView: NSView {
             panOffset = .zero
         }
 
-        if imageChanged {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            imageLayer.contents = image?.cgImage
-            CATransaction.commit()
-        }
-
         if identityChanged || zoomChanged || imageChanged {
-            updateImageLayerFrame()
+            updateImageLayer(updateContents: imageChanged, cgImage: image?.cgImage)
             window?.invalidateCursorRects(for: self)
         }
     }
 
     override func layout() {
         super.layout()
-        updateImageLayerFrame()
+        updateImageLayer(updateContents: false, cgImage: nil)
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        updateImageLayerFrame()
+        updateImageLayer(updateContents: false, cgImage: nil)
     }
 
     override func resetCursorRects() {
@@ -142,7 +137,7 @@ final class ImageCanvasNSView: NSView {
 
         panOffset.x += delta.x
         panOffset.y += delta.y
-        updateImageLayerFrame()
+        updateImageLayer(updateContents: false, cgImage: nil)
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -186,11 +181,15 @@ final class ImageCanvasNSView: NSView {
         )
     }
 
-    private func updateImageLayerFrame() {
+    private func updateImageLayer(updateContents: Bool, cgImage: CGImage?) {
         let viewBounds = bounds
         guard let image = currentImage, viewBounds.width > 0, viewBounds.height > 0 else {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
+            CATransaction.setAnimationDuration(0)
+            if updateContents {
+                imageLayer.contents = cgImage
+            }
             imageLayer.isHidden = true
             CATransaction.commit()
             return
@@ -224,6 +223,10 @@ final class ImageCanvasNSView: NSView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        CATransaction.setAnimationDuration(0)
+        if updateContents {
+            imageLayer.contents = cgImage
+        }
         imageLayer.isHidden = false
         imageLayer.contentsScale = backingScale
         imageLayer.frame = alignedFrame

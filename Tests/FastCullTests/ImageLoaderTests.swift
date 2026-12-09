@@ -150,7 +150,7 @@ final class ImageLoaderTests {
     @Test
     func slidingWindowPreloadCachesNeighbors() async throws {
         var urls: [URL] = []
-        for idx in 0..<5 {
+        for idx in 0..<6 {
             let url = tempDir.appendingPathComponent("img_\(idx).png")
             let img = makeSolidCGImage(width: 24, height: 24, r: UInt8(idx * 40), g: 100, b: 150)
             try writeImage(img, to: url, type: UTType.png.identifier as CFString)
@@ -164,7 +164,8 @@ final class ImageLoaderTests {
         for _ in 0..<50 {
             if loader.cachedImage(for: urls[0]) != nil
                 && loader.cachedImage(for: urls[2]) != nil
-                && loader.cachedImage(for: urls[3]) != nil {
+                && loader.cachedImage(for: urls[3]) != nil
+                && loader.cachedImage(for: urls[4]) != nil {
                 break
             }
             try await Task.sleep(nanoseconds: 20_000_000)
@@ -174,7 +175,8 @@ final class ImageLoaderTests {
         #expect(loader.cachedImage(for: urls[1]) != nil)
         #expect(loader.cachedImage(for: urls[2]) != nil)
         #expect(loader.cachedImage(for: urls[3]) != nil)
-        #expect(loader.cachedImage(for: urls[4]) == nil)
+        #expect(loader.cachedImage(for: urls[4]) != nil)
+        #expect(loader.cachedImage(for: urls[5]) == nil)
     }
 
     // MARK: - Helpers

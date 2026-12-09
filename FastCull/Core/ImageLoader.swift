@@ -93,6 +93,10 @@ public actor ImageCache {
         storage.remove(url.standardizedFileURL)
     }
 
+    public nonisolated func removeAllSync() {
+        storage.removeAll()
+    }
+
     public func removeAll() {
         storage.removeAll()
     }
@@ -108,6 +112,10 @@ public actor ImageLoader {
 
     public nonisolated func cachedImage(for url: URL) -> LoadedImage? {
         cache.cachedImage(for: url)
+    }
+
+    public nonisolated func clearCacheSync() {
+        cache.removeAllSync()
     }
 
     public func loadImage(at url: URL) async throws -> LoadedImage {
@@ -145,8 +153,13 @@ public actor ImageLoader {
             return
         }
 
-        let candidateIndices = [currentIndex, currentIndex + 1, currentIndex + 2, currentIndex - 1]
-            .filter { urls.indices.contains($0) }
+        let candidateIndices = [
+            currentIndex,
+            currentIndex + 1,
+            currentIndex + 2,
+            currentIndex + 3,
+            currentIndex - 1
+        ].filter { urls.indices.contains($0) }
         let windowURLs = candidateIndices.map { urls[$0].standardizedFileURL }
         let windowSet = Set(windowURLs)
 
@@ -155,7 +168,7 @@ public actor ImageLoader {
             inFlightTasks.removeValue(forKey: url)
         }
 
-        let preloadOffsets = [currentIndex + 1, currentIndex + 2, currentIndex - 1]
+        let preloadOffsets = [currentIndex + 1, currentIndex + 2, currentIndex + 3, currentIndex - 1]
             .filter { urls.indices.contains($0) }
 
         for index in preloadOffsets {
