@@ -5,6 +5,10 @@ public final class KeyboardMonitor {
     public struct Actions {
         public let next: () -> Void
         public let previous: () -> Void
+        public let pageUp: () -> Void
+        public let pageDown: () -> Void
+        public let first: () -> Void
+        public let last: () -> Void
         public let copy: () -> Void
         public let move: () -> Void
         public let trash: () -> Void
@@ -13,10 +17,15 @@ public final class KeyboardMonitor {
         public let undo: () -> Void
         public let toggleZoom: () -> Void
         public let openFolder: () -> Void
+        public let shouldIgnoreEvents: () -> Bool
 
         public init(
             next: @escaping () -> Void,
             previous: @escaping () -> Void,
+            pageUp: @escaping () -> Void = {},
+            pageDown: @escaping () -> Void = {},
+            first: @escaping () -> Void = {},
+            last: @escaping () -> Void = {},
             copy: @escaping () -> Void,
             move: @escaping () -> Void,
             trash: @escaping () -> Void,
@@ -24,10 +33,15 @@ public final class KeyboardMonitor {
             selectSlot: @escaping (Int) -> Void,
             undo: @escaping () -> Void,
             toggleZoom: @escaping () -> Void,
-            openFolder: @escaping () -> Void
+            openFolder: @escaping () -> Void,
+            shouldIgnoreEvents: @escaping () -> Bool = { false }
         ) {
             self.next = next
             self.previous = previous
+            self.pageUp = pageUp
+            self.pageDown = pageDown
+            self.first = first
+            self.last = last
             self.copy = copy
             self.move = move
             self.trash = trash
@@ -36,6 +50,7 @@ public final class KeyboardMonitor {
             self.undo = undo
             self.toggleZoom = toggleZoom
             self.openFolder = openFolder
+            self.shouldIgnoreEvents = shouldIgnoreEvents
         }
     }
 
@@ -72,6 +87,12 @@ public final class KeyboardMonitor {
             return event
         }
 
+        if actions.shouldIgnoreEvents()
+            || event.window?.firstResponder is NSTextView
+            || event.window?.firstResponder is NSTextField {
+            return event
+        }
+
         let relevantModifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
 
         if relevantModifiers == .command {
@@ -96,13 +117,29 @@ public final class KeyboardMonitor {
             return event
         }
 
-        // Arrow keys and Delete/Space handled by keyCode first
+        // Arrow keys, Page Up/Down, Home/End, and Delete/Space handled by keyCode first
         switch event.keyCode {
         case 124, 49: // Right Arrow, Space
             actions.next()
             return nil
         case 123: // Left Arrow
             actions.previous()
+            return nil
+        case 116: // Page Up (also Fn + Up Arrow)
+            actions.pageUp()
+            return nil
+        case 121: // Page Down (also Fn + Down Arrow)
+            actions.pageDown()
+            return nil
+        case 115: // Home (also Fn + Left Arrow)
+            if !event.isARepeat {
+                actions.first()
+            }
+            return nil
+        case 119: // End (also Fn + Right Arrow)
+            if !event.isARepeat {
+                actions.last()
+            }
             return nil
         case 51, 117: // Backspace/Delete, Forward Delete
             actions.trash()

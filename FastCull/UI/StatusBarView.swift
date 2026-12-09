@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct StatusBarView: View {
@@ -11,36 +12,30 @@ struct StatusBarView: View {
     }()
 
     var body: some View {
-        ZStack {
-            // Center: Counter
+        HStack(spacing: 10) {
+            leftInfo
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
             if !appState.images.isEmpty {
-                Text("\(appState.currentIndex + 1) / \(appState.images.count)")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.9))
+                centerNavigator
+                    .fixedSize()
             }
 
-            HStack(spacing: 12) {
-                // Left: Filename, dimensions, file size
-                leftInfo
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                quickActions
 
-                Spacer(minLength: 80)
+                barDivider
 
-                // Right: Sort controls + Target folder slots 1-5
-                HStack(spacing: 8) {
-                    sortControl
+                sortControl
 
-                    Rectangle()
-                        .fill(Color.white.opacity(0.12))
-                        .frame(width: 1, height: 14)
+                barDivider
 
-                    slotStrip
-                }
-                .frame(maxWidth: .infinity, alignment: .trailing)
+                slotStrip
             }
-            .padding(.horizontal, 12)
+            .fixedSize()
         }
-        .frame(height: 28)
+        .padding(.horizontal, 10)
+        .frame(height: 30)
         .background(Color.black.opacity(0.68))
         .overlay(alignment: .top) {
             Rectangle()
@@ -49,10 +44,24 @@ struct StatusBarView: View {
         }
     }
 
-    @ViewBuilder
+    private var barDivider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.12))
+            .frame(width: 1, height: 14)
+    }
+
+    // MARK: - Left: Open Folder + File Metadata
+
     private var leftInfo: some View {
-        if let url = appState.currentImageURL {
-            HStack(spacing: 8) {
+        HStack(spacing: 8) {
+            iconButton(
+                systemName: "folder",
+                help: "Open Folder (⌘O)"
+            ) {
+                appState.openFolderPicker()
+            }
+
+            if let url = appState.currentImageURL {
                 Text(url.lastPathComponent)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.white.opacity(0.92))
@@ -64,32 +73,153 @@ struct StatusBarView: View {
                     Text("\(loaded.pixelWidth) × \(loaded.pixelHeight)")
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.62))
+                        .fixedSize()
                 }
 
                 if let fileSize = appState.currentFileSize, fileSize > 0 {
                     Text(Self.byteFormatter.string(fromByteCount: fileSize))
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.62))
+                        .fixedSize()
                 }
-
-                if appState.isZoomedToActualSize {
-                    Text("100%")
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Color.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 3))
-                }
+            } else if let folder = appState.currentFolderURL {
+                Text(folder.lastPathComponent)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .lineLimit(1)
+            } else {
+                Text("No folder open")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.45))
             }
-        } else if let folder = appState.currentFolderURL {
-            Text(folder.lastPathComponent)
-                .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.55))
-                .lineLimit(1)
-        } else {
-            Text("No folder open")
-                .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.45))
+        }
+    }
+
+    // MARK: - Center: Previous / Click-to-Jump Counter / Next
+
+    private var centerNavigator: some View {
+        HStack(spacing: 4) {
+            iconButton(
+                systemName: "chevron.left",
+                isDisabled: appState.currentIndex <= 0,
+                help: "Previous Image (←) · Page Up (-100)"
+            ) {
+                appState.previousImage()
+            }
+
+            if appState.isEditingJumpIndex {
+                HStack(spacing: 3) {
+                    JumpIndexField(
+                        initialNumber: appState.currentIndex + 1,
+                        onCommit: { text in
+                            appState.commitJumpIndex(text)
+                        },
+                        onCancel: {
+                            appState.cancelJumpIndexEditing()
+                        }
+                    )
+                    .frame(width: 52, height: 18)
+
+                    Text("/ \(appState.images.count)")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+            } else {
+                Button {
+                    appState.beginJumpIndexEditing()
+                } label: {
+                    Text("\(appState.currentIndex + 1) / \(appState.images.count)")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
+                .help("Click to jump to image number (Page Up/Down: ±100, Home/End: first/last)")
+            }
+
+            iconButton(
+                systemName: "chevron.right",
+                isDisabled: appState.currentIndex >= appState.images.count - 1,
+                help: "Next Image (→ / Space) · Page Down (+100)"
+            ) {
+                appState.nextImage()
+            }
+        }
+    }
+
+    // MARK: - Right: Quick Actions + Sort + Target Slots
+
+    private var quickActions: some View {
+        let hasImage = appState.currentImageURL != nil
+        let canZoom = appState.currentLoadedImage != nil
+        let canUndo = !appState.undoStack.isEmpty
+
+        return HStack(spacing: 3) {
+            Button {
+                appState.toggleZoom()
+            } label: {
+                Text("1:1")
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(
+                        appState.isZoomedToActualSize
+                            ? .black
+                            : (canZoom ? .white.opacity(0.85) : .white.opacity(0.3))
+                    )
+                    .padding(.horizontal, 6)
+                    .frame(height: 18)
+                    .background(
+                        appState.isZoomedToActualSize ? Color.white.opacity(0.9) : Color.white.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 4)
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(!canZoom)
+            .help("Toggle Fit / 100% Zoom (Z or double-click)")
+
+            iconButton(
+                systemName: "doc.on.doc",
+                isDisabled: !hasImage,
+                help: "Copy to Active Slot (C)"
+            ) {
+                appState.copyCurrentImage()
+            }
+
+            iconButton(
+                systemName: "arrow.right.doc.on.clipboard",
+                isDisabled: !hasImage,
+                help: "Move to Active Slot (M)"
+            ) {
+                appState.moveCurrentImage()
+            }
+
+            iconButton(
+                systemName: "trash",
+                isDisabled: !hasImage,
+                help: "Move to Trash (D / ⌫)"
+            ) {
+                appState.trashCurrentImage()
+            }
+
+            iconButton(
+                systemName: "arrow.uturn.backward",
+                isDisabled: !canUndo,
+                help: "Undo Last Action (⌘Z)"
+            ) {
+                appState.undo()
+            }
+
+            iconButton(
+                systemName: "arrow.up.forward.square",
+                isDisabled: !hasImage,
+                help: "Reveal in Finder"
+            ) {
+                appState.revealCurrentInFinder()
+            }
         }
     }
 
@@ -116,7 +246,7 @@ struct StatusBarView: View {
                 }
                 .foregroundStyle(.white.opacity(0.85))
                 .padding(.horizontal, 6)
-                .padding(.vertical, 2)
+                .frame(height: 18)
                 .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
             }
             .menuStyle(.borderlessButton)
@@ -144,7 +274,11 @@ struct StatusBarView: View {
                 let isActive = appState.activeSlot == slot
 
                 Button {
-                    appState.selectSlot(slot)
+                    if isActive {
+                        appState.setTargetFolder(for: slot)
+                    } else {
+                        appState.selectSlot(slot)
+                    }
                 } label: {
                     if isActive {
                         let folderLabel = targetURL?.lastPathComponent ?? "Unset"
@@ -153,14 +287,14 @@ struct StatusBarView: View {
                             .foregroundStyle(.white)
                             .lineLimit(1)
                             .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
+                            .frame(height: 18)
                             .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
                     } else {
                         Text("\(slot)")
                             .font(.system(size: 11, weight: .regular).monospacedDigit())
                             .foregroundStyle(targetURL != nil ? .white.opacity(0.75) : .white.opacity(0.35))
                             .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
+                            .frame(height: 18)
                             .background(
                                 RoundedRectangle(cornerRadius: 4)
                                     .fill(targetURL != nil ? Color.white.opacity(0.06) : Color.clear)
@@ -168,8 +302,119 @@ struct StatusBarView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .help(targetURL.map { "Slot \(slot): \($0.path)" } ?? "Slot \(slot): Unset (click or press \(slot) to assign)")
+                .contextMenu {
+                    Button("Set Target Folder…") {
+                        appState.selectSlot(slot)
+                        appState.setTargetFolder(for: slot)
+                    }
+                    if let targetURL {
+                        Button("Reveal Target in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([targetURL])
+                        }
+                        Divider()
+                        Button("Clear Slot \(slot)") {
+                            appState.clearSlot(slot)
+                        }
+                    }
+                }
+                .help(
+                    targetURL.map {
+                        isActive
+                            ? "Active Slot \(slot): \($0.path) (click to change, right-click for options)"
+                            : "Slot \(slot): \($0.path) (click or press \(slot) to activate)"
+                    } ?? "Slot \(slot): Unset (click or press \(slot) to assign)"
+                )
             }
+        }
+    }
+
+    private func iconButton(
+        systemName: String,
+        isDisabled: Bool = false,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.white.opacity(isDisabled ? 0.28 : 0.85))
+                .frame(width: 22, height: 18)
+                .background(Color.white.opacity(isDisabled ? 0.03 : 0.08), in: RoundedRectangle(cornerRadius: 4))
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .help(help)
+    }
+}
+
+// MARK: - Inline Jump-to-Number TextField (No @State/@FocusState macros needed)
+
+private struct JumpIndexField: NSViewRepresentable {
+    let initialNumber: Int
+    let onCommit: (String) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onCommit: onCommit, onCancel: onCancel)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField(string: String(initialNumber))
+        field.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        field.textColor = .white
+        field.backgroundColor = NSColor.black.withAlphaComponent(0.55)
+        field.drawsBackground = true
+        field.isBezeled = false
+        field.isBordered = false
+        field.focusRingType = .none
+        field.alignment = .center
+        field.maximumNumberOfLines = 1
+        field.usesSingleLineMode = true
+        field.delegate = context.coordinator
+
+        DispatchQueue.main.async { [weak field] in
+            guard let field, let window = field.window else { return }
+            window.makeFirstResponder(field)
+            field.currentEditor()?.selectAll(nil)
+        }
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.onCommit = onCommit
+        context.coordinator.onCancel = onCancel
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var onCommit: (String) -> Void
+        var onCancel: () -> Void
+        private var didFinish = false
+
+        init(onCommit: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+            self.onCommit = onCommit
+            self.onCancel = onCancel
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                guard !didFinish else { return true }
+                didFinish = true
+                onCommit(control.stringValue)
+                return true
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                guard !didFinish else { return true }
+                didFinish = true
+                onCancel()
+                return true
+            }
+            return false
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            guard !didFinish else { return }
+            didFinish = true
+            onCancel()
         }
     }
 }

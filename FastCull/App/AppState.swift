@@ -65,6 +65,7 @@ public final class AppState {
     public private(set) var undoStack: [UndoAction] = []
     public private(set) var toast: ToastMessage?
     public var isDropTargeted: Bool = false
+    public var isEditingJumpIndex: Bool = false
 
     public let imageLoader: ImageLoader
     public let fileOperations: FileOperations
@@ -228,6 +229,7 @@ public final class AppState {
         loadTask?.cancel()
         loadTask = nil
 
+        isEditingJumpIndex = false
         currentLoadedImage = nil
         currentLoadedImageURL = nil
         currentImageFailed = false
@@ -256,6 +258,7 @@ public final class AppState {
         loadTask = nil
 
         guard let url = currentImageURL else {
+            isEditingJumpIndex = false
             isZoomedToActualSize = false
             currentLoadedImage = nil
             currentLoadedImageURL = nil
@@ -328,6 +331,51 @@ public final class AppState {
     public func toggleZoom() {
         guard currentLoadedImage != nil else { return }
         isZoomedToActualSize.toggle()
+    }
+
+    public func jumpBy(_ delta: Int) {
+        guard !images.isEmpty else { return }
+        let target = min(max(currentIndex + delta, 0), images.count - 1)
+        guard target != currentIndex else { return }
+        currentIndex = target
+        loadCurrentImage()
+    }
+
+    public func jumpToImage(number: Int) {
+        guard !images.isEmpty else { return }
+        let clamped = min(max(number - 1, 0), images.count - 1)
+        guard clamped != currentIndex else { return }
+        currentIndex = clamped
+        loadCurrentImage()
+    }
+
+    public func jumpToFirst() {
+        jumpToImage(number: 1)
+    }
+
+    public func jumpToLast() {
+        jumpToImage(number: images.count)
+    }
+
+    public func beginJumpIndexEditing() {
+        guard !images.isEmpty else { return }
+        isEditingJumpIndex = true
+    }
+
+    public func commitJumpIndex(_ rawText: String) {
+        isEditingJumpIndex = false
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let number = Int(trimmed) else { return }
+        jumpToImage(number: number)
+    }
+
+    public func cancelJumpIndexEditing() {
+        isEditingJumpIndex = false
+    }
+
+    public func revealCurrentInFinder() {
+        guard let url = currentImageURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     // MARK: - Sorting
@@ -478,6 +526,13 @@ public final class AppState {
         return standardized
     }
 
+    public func clearSlot(_ slot: Int) {
+        guard Self.slotRange.contains(slot) else { return }
+        guard targetSlots.removeValue(forKey: slot) != nil else { return }
+        persistSlots()
+        showToast("Slot \(slot) cleared")
+    }
+
     // MARK: - Copy, Move, Trash, Undo
 
     public func copyCurrentImage() {
@@ -624,6 +679,10 @@ public final class AppState {
             actions: KeyboardMonitor.Actions(
                 next: { [weak self] in self?.nextImage() },
                 previous: { [weak self] in self?.previousImage() },
+                pageUp: { [weak self] in self?.jumpBy(-100) },
+                pageDown: { [weak self] in self?.jumpBy(100) },
+                first: { [weak self] in self?.jumpToFirst() },
+                last: { [weak self] in self?.jumpToLast() },
                 copy: { [weak self] in self?.copyCurrentImage() },
                 move: { [weak self] in self?.moveCurrentImage() },
                 trash: { [weak self] in self?.trashCurrentImage() },
@@ -631,7 +690,8 @@ public final class AppState {
                 selectSlot: { [weak self] slot in self?.selectSlot(slot) },
                 undo: { [weak self] in self?.undo() },
                 toggleZoom: { [weak self] in self?.toggleZoom() },
-                openFolder: { [weak self] in self?.openFolderPicker() }
+                openFolder: { [weak self] in self?.openFolderPicker() },
+                shouldIgnoreEvents: { [weak self] in self?.isEditingJumpIndex == true }
             )
         )
         monitor.start()

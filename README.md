@@ -18,6 +18,10 @@ Minimalist, zero-latency photo culling application for macOS 14.0+ (Sonoma / Seq
 | --- | --- |
 | `→` / `Space` | Next image |
 | `←` | Previous image |
+| `Page Down` | Jump forward 100 images |
+| `Page Up` | Jump back 100 images |
+| `Home` / `End` | Jump to first / last image |
+| Click counter (`14 / 328`) | Type photo number to jump directly |
 | `C` | Copy to active target folder & advance |
 | `M` | Move to active target folder & advance |
 | `D` / `Backspace` | Move to Trash & advance |

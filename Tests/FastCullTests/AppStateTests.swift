@@ -398,6 +398,94 @@ final class AppStateTests {
         #expect(restored.sortDirection == .descending)
     }
 
+    @Test
+    func pageUpDownAndFirstLastNavigation() throws {
+        let sampleURL = try writeDummyPNG(named: "img_001.png", in: sourceDir)
+        let sampleData = try Data(contentsOf: sampleURL)
+        for idx in 2...250 {
+            let name = String(format: "img_%03d.png", idx)
+            try sampleData.write(to: sourceDir.appendingPathComponent(name))
+        }
+
+        let state = AppState(userDefaults: userDefaults)
+        state.openFolder(sourceDir)
+        #expect(state.images.count == 250)
+        #expect(state.currentIndex == 0)
+
+        state.jumpBy(100)
+        #expect(state.currentIndex == 100)
+
+        state.jumpBy(100)
+        #expect(state.currentIndex == 200)
+
+        // Clamps at end
+        state.jumpBy(100)
+        #expect(state.currentIndex == 249)
+
+        state.jumpBy(-100)
+        #expect(state.currentIndex == 149)
+
+        state.jumpBy(-100)
+        #expect(state.currentIndex == 49)
+
+        // Clamps at start
+        state.jumpBy(-100)
+        #expect(state.currentIndex == 0)
+
+        state.jumpToLast()
+        #expect(state.currentIndex == 249)
+
+        state.jumpToFirst()
+        #expect(state.currentIndex == 0)
+    }
+
+    @Test
+    func jumpToImageAndInlineCommitParsing() throws {
+        for idx in 1...50 {
+            try Data().write(to: sourceDir.appendingPathComponent(String(format: "p_%02d.jpg", idx)))
+        }
+
+        let state = AppState(userDefaults: userDefaults)
+        state.openFolder(sourceDir)
+
+        state.beginJumpIndexEditing()
+        #expect(state.isEditingJumpIndex)
+
+        state.commitJumpIndex(" 42 ")
+        #expect(!state.isEditingJumpIndex)
+        #expect(state.currentIndex == 41)
+
+        // Clamps below 1 and above count
+        state.commitJumpIndex("0")
+        #expect(state.currentIndex == 0)
+
+        state.commitJumpIndex("9999")
+        #expect(state.currentIndex == 49)
+
+        // Invalid input leaves index unchanged
+        state.commitJumpIndex("abc")
+        #expect(state.currentIndex == 49)
+
+        // Cancel leaves index unchanged
+        state.beginJumpIndexEditing()
+        state.cancelJumpIndexEditing()
+        #expect(!state.isEditingJumpIndex)
+        #expect(state.currentIndex == 49)
+    }
+
+    @Test
+    func clearSlotRemovesPersistedTarget() throws {
+        let pick = AppState(userDefaults: userDefaults) { _, _ in self.targetDir }
+        pick.setTargetFolder(for: 2)
+        #expect(pick.targetSlots[2] == targetDir.standardizedFileURL)
+
+        pick.clearSlot(2)
+        #expect(pick.targetSlots[2] == nil)
+
+        let restored = AppState(userDefaults: userDefaults)
+        #expect(restored.targetSlots[2] == nil)
+    }
+
     // MARK: - Helpers
 
     @discardableResult
