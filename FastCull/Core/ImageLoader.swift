@@ -403,6 +403,33 @@ public actor ImageLoader {
         try decodeImage(at: url, allowRAWPreview: false)
     }
 
+    static func fullResolutionDimensions(at url: URL) throws -> (width: Int, height: Int) {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, options) else {
+            throw ImageLoadError.failedToCreateSource
+        }
+        if let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+           let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+           width > 0, height > 0 {
+            return swapsAxes(orientation(from: properties)) ? (height, width) : (width, height)
+        }
+        let decoded = try decodeFullResolutionImage(at: url)
+        return (decoded.pixelWidth, decoded.pixelHeight)
+    }
+
+    private static func orientation(from properties: [CFString: Any]?) -> CGImagePropertyOrientation {
+        let rawValue = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value ?? 1
+        return CGImagePropertyOrientation(rawValue: rawValue) ?? .up
+    }
+
+    private static func swapsAxes(_ orientation: CGImagePropertyOrientation) -> Bool {
+        switch orientation {
+        case .leftMirrored, .right, .rightMirrored, .left: return true
+        default: return false
+        }
+    }
+
     private static func decodeImage(at url: URL, allowRAWPreview: Bool) throws -> LoadedImage {
         let fileSize = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
 
@@ -415,8 +442,7 @@ public actor ImageLoader {
 
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let exif = ExifMetadata.parse(from: properties)
-        let rawOrientation = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value ?? 1
-        let orientation = CGImagePropertyOrientation(rawValue: rawOrientation) ?? .up
+        let orientation = Self.orientation(from: properties)
         let origWidth = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
         let origHeight = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
 
@@ -444,6 +470,10 @@ public actor ImageLoader {
         guard let cgImage = CGImageSourceCreateImageAtIndex(source, 0, decodeOptions as CFDictionary) else {
             throw ImageLoadError.failedToDecode
         }
+        if !allowRAWPreview && ImageFormat.isRAW(url) {
+            // Some RAW decoders defer pixel reads despite ShouldCacheImmediately.
+            guard cgImage.dataProvider?.data != nil else { throw ImageLoadError.failedToDecode }
+        }
 
         let orientedImage = orientation == .up ? cgImage : orientCGImage(cgImage, orientation: orientation)
         return LoadedImage(cgImage: orientedImage, fileSize: fileSize, exif: exif)
@@ -457,16 +487,9 @@ public actor ImageLoader {
         let w = CGFloat(width)
         let h = CGFloat(height)
 
-        let swapsAxes: Bool
-        switch orientation {
-        case .leftMirrored, .right, .rightMirrored, .left:
-            swapsAxes = true
-        default:
-            swapsAxes = false
-        }
-
-        let targetWidth = swapsAxes ? height : width
-        let targetHeight = swapsAxes ? width : height
+        let transposed = swapsAxes(orientation)
+        let targetWidth = transposed ? height : width
+        let targetHeight = transposed ? width : height
 
         let preferredColorSpace: CGColorSpace
         if let cs = cgImage.colorSpace, cs.model == .rgb, cs.supportsOutput {

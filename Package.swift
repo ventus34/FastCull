@@ -18,7 +18,8 @@ let package = Package(
         .testTarget(
             name: "FastCullTests",
             dependencies: ["FastCull"],
-            path: "Tests/FastCullTests"
+            path: "Tests/FastCullTests",
+            resources: [.copy("Fixtures/SyntheticPreview.dng")]
         )
     ]
 )

@@ -44,14 +44,39 @@ final class FileOperationsTests {
         try Data("image-data".utf8).write(to: src)
 
         let ops = FileOperations()
-        let dest = try await ops.copy(sourceURL: src, to: targetDir)
+        let action = try await ops.copyRecordingUndo(sourceURL: src, to: targetDir)
+        let dest = action.destinationURL
 
         #expect(FileManager.default.fileExists(atPath: src.path))
         #expect(FileManager.default.fileExists(atPath: dest.path))
 
-        try await ops.performUndo(.copied(destinationURL: dest, originalIndex: 0))
+        try await ops.performUndo(action)
         #expect(!FileManager.default.fileExists(atPath: dest.path))
         #expect(FileManager.default.fileExists(atPath: src.path))
+    }
+
+    @Test(arguments: [false, true])
+    func undoCopyPreservesEditedOrReplacedFile(replace: Bool) async throws {
+        let src = sourceDir.appendingPathComponent("photo.jpg")
+        try Data("original image".utf8).write(to: src)
+
+        let ops = FileOperations()
+        let action = try await ops.copyRecordingUndo(sourceURL: src, to: targetDir)
+        let destination = action.destinationURL
+        let movedCopy = targetDir.appendingPathComponent("original-copy.jpg")
+        if replace {
+            try FileManager.default.moveItem(at: destination, to: movedCopy)
+        }
+        let changedImage = Data("a different version of the image".utf8)
+        try changedImage.write(to: destination)
+
+        await #expect(throws: FileOperationError.self) {
+            try await ops.performUndo(action)
+        }
+        #expect(try Data(contentsOf: destination) == changedImage)
+        if replace {
+            #expect(try Data(contentsOf: movedCopy) == Data(contentsOf: src))
+        }
     }
 
     @Test
@@ -65,7 +90,7 @@ final class FileOperationsTests {
         #expect(!FileManager.default.fileExists(atPath: src.path))
         #expect(FileManager.default.fileExists(atPath: dest.path))
 
-        try await ops.performUndo(.moved(sourceURL: src, destinationURL: dest, originalIndex: 0))
+        try await ops.performUndo(.moved(sourceURL: src, destinationURL: dest))
         #expect(FileManager.default.fileExists(atPath: src.path))
         #expect(!FileManager.default.fileExists(atPath: dest.path))
     }
@@ -89,7 +114,7 @@ final class FileOperationsTests {
         #expect(!FileManager.default.fileExists(atPath: src.path))
         #expect(FileManager.default.fileExists(atPath: resolvedTrashed.path))
 
-        try await ops.performUndo(.trashed(originalURL: src, trashedURL: resolvedTrashed, originalIndex: 0))
+        try await ops.performUndo(.trashed(originalURL: src, trashedURL: resolvedTrashed))
         #expect(FileManager.default.fileExists(atPath: src.path))
         #expect(!FileManager.default.fileExists(atPath: resolvedTrashed.path))
     }
@@ -114,7 +139,7 @@ final class FileOperationsTests {
 
         let ops = FileOperations()
         await #expect(throws: FileOperationError.self) {
-            try await ops.performUndo(.moved(sourceURL: src, destinationURL: missingDest, originalIndex: 0))
+            try await ops.performUndo(.moved(sourceURL: src, destinationURL: missingDest))
         }
     }
 

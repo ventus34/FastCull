@@ -269,6 +269,46 @@ final class ImageExporterTests {
         #expect(decoded.pixelHeight == 25)
     }
 
+    @Test(arguments: [ExportResizeMode.original, .percent])
+    @MainActor
+    func rawExportUsesFullResolutionWhenPreviewIsLoaded(mode: ExportResizeMode) async throws {
+        let suiteName = "FastCullRawExport-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let source = tempDir.appendingPathComponent("a.dng")
+        let other = tempDir.appendingPathComponent("b.png")
+        let destination = tempDir.appendingPathComponent("export.png")
+        // Generated DNG with a 1104 × 80 RAW image and a 1024 × 72 embedded JPEG.
+        let fixture = try #require(Bundle.module.url(forResource: "SyntheticPreview", withExtension: "dng"))
+        try FileManager.default.copyItem(at: fixture, to: source)
+        try writeImage(makeTestCGImage(width: 32, height: 32), to: other, type: UTType.png.identifier as CFString)
+
+        let state = AppState(userDefaults: defaults, savePanelPicker: { _, _, _ in destination })
+        state.openFolder(tempDir)
+        for _ in 0..<100 where state.currentLoadedImageURL != source.standardizedFileURL {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        try #require(state.currentLoadedImageURL == source.standardizedFileURL)
+
+        try #require(state.currentLoadedImage?.pixelWidth == 1024)
+
+        state.openExportSheet()
+        #expect(state.exportOptions.sourceWidth == 1104)
+        #expect(state.exportOptions.sourceHeight == 80)
+        state.exportOptions.format = .png
+        state.exportOptions.resizeMode = mode
+        state.exportOptions.setPercentPreset(50)
+        state.nextImage()
+        #expect(state.exportSourceURL == source.standardizedFileURL)
+        state.performExport()
+        await state.fileOperations.waitUntilIdle()
+
+        let exported = try ImageLoader.decodeImage(at: destination)
+        #expect(exported.pixelWidth == (mode == .original ? 1104 : 552))
+        #expect(exported.pixelHeight == (mode == .original ? 80 : 40))
+    }
+
     // MARK: - Helpers
 
     private func makeTestCGImage(

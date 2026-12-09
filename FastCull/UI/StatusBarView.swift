@@ -164,7 +164,7 @@ struct StatusBarView: View {
     private var quickActions: some View {
         let hasImage = appState.currentImageURL != nil
         let canZoom = appState.currentLoadedImage != nil
-        let canUndo = !appState.undoStack.isEmpty
+        let canCull = appState.canCullCurrentImage
 
         return HStack(spacing: 3) {
             Button {
@@ -190,7 +190,7 @@ struct StatusBarView: View {
 
             iconButton(
                 systemName: "doc.on.doc",
-                isDisabled: !hasImage,
+                isDisabled: !canCull,
                 help: "Copy to Active Slot (C)"
             ) {
                 appState.copyCurrentImage()
@@ -198,7 +198,7 @@ struct StatusBarView: View {
 
             iconButton(
                 systemName: "arrow.right.doc.on.clipboard",
-                isDisabled: !hasImage,
+                isDisabled: !canCull,
                 help: "Move to Active Slot (M)"
             ) {
                 appState.moveCurrentImage()
@@ -206,7 +206,7 @@ struct StatusBarView: View {
 
             iconButton(
                 systemName: "trash",
-                isDisabled: !hasImage,
+                isDisabled: !canCull,
                 help: "Move to Trash (D / ⌫)"
             ) {
                 appState.trashCurrentImage()
@@ -214,7 +214,7 @@ struct StatusBarView: View {
 
             iconButton(
                 systemName: "arrow.uturn.backward",
-                isDisabled: !canUndo,
+                isDisabled: !appState.canUndo,
                 help: "Undo Last Action (⌘Z)"
             ) {
                 appState.undo()

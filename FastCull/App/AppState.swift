@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import ImageIO
 import Observation
 import UniformTypeIdentifiers
 
@@ -185,37 +184,23 @@ public final class ExportOptions {
         customWidthText = String(syncedWidth)
     }
 
-    public func resolvedDimensions() -> (width: Int, height: Int) {
-        let srcW = max(1, sourceWidth)
-        let srcH = max(1, sourceHeight)
-
+    var exportSize: ExportSize {
         switch resizeMode {
         case .original:
-            return (srcW, srcH)
-
+            return .original
         case .maxEdge:
-            let longest = max(srcW, srcH)
-            guard maxEdge > 0, longest > maxEdge else {
-                return (srcW, srcH)
-            }
-            let scale = Double(maxEdge) / Double(longest)
-            return (
-                max(1, Int((Double(srcW) * scale).rounded())),
-                max(1, Int((Double(srcH) * scale).rounded()))
-            )
-
+            return .maxEdge(maxEdge)
         case .percent:
-            let factor = Double(min(max(percent, 1), 100)) / 100.0
-            return (
-                max(1, Int((Double(srcW) * factor).rounded())),
-                max(1, Int((Double(srcH) * factor).rounded()))
-            )
-
+            return .percent(percent)
         case .custom:
-            let w = max(1, Int(customWidthText.trimmingCharacters(in: .whitespaces)) ?? srcW)
-            let h = max(1, Int(customHeightText.trimmingCharacters(in: .whitespaces)) ?? srcH)
-            return (w, h)
+            let w = max(1, Int(customWidthText.trimmingCharacters(in: .whitespaces)) ?? sourceWidth)
+            let h = max(1, Int(customHeightText.trimmingCharacters(in: .whitespaces)) ?? sourceHeight)
+            return .custom(width: w, height: h)
         }
+    }
+
+    public func resolvedDimensions() -> (width: Int, height: Int) {
+        exportSize.dimensions(forWidth: sourceWidth, height: sourceHeight)
     }
 
     public var isResizing: Bool {
@@ -247,7 +232,7 @@ public final class AppState {
     public private(set) var toast: ToastMessage?
     public var isDropTargeted: Bool = false
     public var isEditingJumpIndex: Bool = false
-    public var isShowingExportSheet: Bool = false
+    public private(set) var exportSourceURL: URL?
     public private(set) var isExporting: Bool = false
     public let exportOptions: ExportOptions
 
@@ -260,6 +245,8 @@ public final class AppState {
     private var keyboardMonitor: KeyboardMonitor?
     private var loadTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+    private var folderSessionID = UUID()
+    private var isTerminating = false
 
     private enum DefaultsKey {
         static let targetSlots = "FastCull.targetSlots"
@@ -272,6 +259,16 @@ public final class AppState {
         guard images.indices.contains(currentIndex) else { return nil }
         return images[currentIndex]
     }
+
+    private var cullableImageURL: URL? {
+        guard !isTerminating, let url = currentImageURL,
+              currentLoadedImageURL == url || currentImageFailed else { return nil }
+        return url
+    }
+
+    public var canCullCurrentImage: Bool { cullableImageURL != nil }
+    public var canUndo: Bool { !isTerminating && !undoStack.isEmpty }
+    public var isShowingExportSheet: Bool { exportSourceURL != nil }
 
     public var activeTargetURL: URL? {
         targetSlots[activeSlot]
@@ -425,6 +422,7 @@ public final class AppState {
 
         let sorted = sortedURLs(filtered.map { $0.standardizedFileURL })
 
+        folderSessionID = UUID()
         undoStack.removeAll()
         loadTask?.cancel()
         loadTask = nil
@@ -581,34 +579,31 @@ public final class AppState {
     // MARK: - Save / Convert Export
 
     public func openExportSheet() {
-        guard let url = currentImageURL else { return }
+        guard !isTerminating, exportSourceURL == nil, let url = currentImageURL else { return }
 
         let dimensions: (width: Int, height: Int)
-        if let loaded = currentLoadedImage, currentLoadedImageURL == url {
+        if !ImageFormat.isRAW(url), let loaded = currentLoadedImage, currentLoadedImageURL == url {
             dimensions = (loaded.pixelWidth, loaded.pixelHeight)
-        } else if let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                  let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
-                  let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
-                  w > 0, h > 0 {
-            let rawOrientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value ?? 1
-            let swapsAxes = [5, 6, 7, 8].contains(Int(rawOrientation))
-            dimensions = swapsAxes ? (h, w) : (w, h)
         } else {
-            dimensions = (1920, 1080)
+            do {
+                dimensions = try ImageLoader.fullResolutionDimensions(at: url)
+            } catch {
+                showToast("Unable to read image size for \(url.lastPathComponent)", isError: true)
+                return
+            }
         }
 
         exportOptions.configure(forWidth: dimensions.width, height: dimensions.height)
-        isShowingExportSheet = true
+        exportSourceURL = url
     }
 
     public func cancelExportSheet() {
         guard !isExporting else { return }
-        isShowingExportSheet = false
+        exportSourceURL = nil
     }
 
     public func performExport() {
-        guard let sourceURL = currentImageURL, !isExporting else { return }
+        guard !isTerminating, let sourceURL = exportSourceURL, !isExporting else { return }
 
         let format = exportOptions.format
         let stem = sourceURL.deletingPathExtension().lastPathComponent
@@ -621,38 +616,35 @@ public final class AppState {
         }
 
         let directory = sourceURL.deletingLastPathComponent()
-        guard let destinationURL = savePanelPicker(directory, defaultName, format.utType) else {
-            return
-        }
+        guard let destinationURL = savePanelPicker(directory, defaultName, format.utType),
+              !isTerminating, !isExporting, exportSourceURL == sourceURL else { return }
 
-        let targetDims = exportOptions.resolvedDimensions()
         let request = ExportRequest(
             sourceURL: sourceURL,
             destinationURL: destinationURL,
             format: format,
             quality: exportOptions.quality,
-            targetWidth: targetDims.width,
-            targetHeight: targetDims.height,
+            size: exportOptions.exportSize,
             algorithm: exportOptions.algorithm,
             preserveMetadata: exportOptions.preserveMetadata
         )
 
         isExporting = true
-        Task { [weak self] in
+        fileOperations.enqueue { [weak self] in
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
                     try ImageExporter.export(request)
                 }.value
 
-                await MainActor.run {
-                    guard let self else { return }
+                guard let self else { return }
+                await Self.onFileOperationRunLoop {
                     self.isExporting = false
-                    self.isShowingExportSheet = false
+                    self.exportSourceURL = nil
                     self.showToast("Saved → \(destinationURL.lastPathComponent) (\(result.width) × \(result.height))")
                 }
             } catch {
-                await MainActor.run {
-                    guard let self else { return }
+                guard let self else { return }
+                await Self.onFileOperationRunLoop {
                     self.isExporting = false
                     self.showToast("Save failed: \(error.localizedDescription)", isError: true)
                 }
@@ -817,138 +809,176 @@ public final class AppState {
 
     // MARK: - Copy, Move, Trash, Undo
 
-    public func copyCurrentImage() {
-        guard let sourceURL = currentImageURL else { return }
-        guard let targetURL = resolveTargetFolderForOperation() else { return }
+    private enum CullingOperation: Sendable {
+        case copy(to: URL)
+        case move(to: URL)
+        case trash
 
-        let sourceDir = sourceURL.deletingLastPathComponent()
-        if FileOperations.isSameDirectory(sourceDir, targetURL) {
-            showToast("Target folder is the same as source", isError: true)
-            return
+        var removesSource: Bool {
+            if case .copy = self { return false }
+            return true
         }
 
-        guard FileOperations.directoryExists(at: targetURL) else {
-            showToast("Target folder not found: \(targetURL.lastPathComponent)", isError: true)
-            return
-        }
-
-        let originalIndex = currentIndex
-        if currentIndex + 1 < images.count {
-            currentIndex += 1
-            loadCurrentImage()
-        }
-        showToast("Copied → \(targetURL.lastPathComponent)/")
-
-        let ops = fileOperations
-        ops.enqueue { [weak self] in
-            do {
-                let destURL = try await ops.copy(sourceURL: sourceURL, to: targetURL)
-                guard let self else { return }
-                await MainActor.run {
-                    self.pushUndo(.copied(destinationURL: destURL, originalIndex: originalIndex))
-                }
-            } catch {
-                guard let self else { return }
-                await MainActor.run {
-                    self.showToast("Copy failed: \(error.localizedDescription)", isError: true)
-                }
+        var name: String {
+            switch self {
+            case .copy: return "Copy"
+            case .move: return "Move"
+            case .trash: return "Trash"
             }
         }
+
+        var successMessage: String {
+            switch self {
+            case .copy(let folder): return "Copied → \(folder.lastPathComponent)/"
+            case .move(let folder): return "Moved → \(folder.lastPathComponent)/"
+            case .trash: return "Moved to Trash"
+            }
+        }
+
+        func perform(on sourceURL: URL, using operations: FileOperations) async throws -> UndoAction? {
+            switch self {
+            case .copy(let folder):
+                return try await operations.copyRecordingUndo(sourceURL: sourceURL, to: folder)
+            case .move(let folder):
+                let destination = try await operations.move(sourceURL: sourceURL, to: folder)
+                return .moved(sourceURL: sourceURL, destinationURL: destination)
+            case .trash:
+                guard let destination = try await operations.trash(sourceURL: sourceURL) else { return nil }
+                return .trashed(originalURL: sourceURL, trashedURL: destination)
+            }
+        }
+    }
+
+    public func copyCurrentImage() {
+        guard let sourceURL = cullableImageURL,
+              let targetURL = validatedTargetFolder(for: sourceURL) else { return }
+        enqueue(.copy(to: targetURL), for: sourceURL)
     }
 
     public func moveCurrentImage() {
-        guard let sourceURL = currentImageURL else { return }
-        guard let targetURL = resolveTargetFolderForOperation() else { return }
+        guard let sourceURL = cullableImageURL,
+              let targetURL = validatedTargetFolder(for: sourceURL) else { return }
+        enqueue(.move(to: targetURL), for: sourceURL)
+    }
+
+    public func trashCurrentImage() {
+        guard let sourceURL = cullableImageURL else { return }
+        enqueue(.trash, for: sourceURL)
+    }
+
+    private func validatedTargetFolder(for sourceURL: URL) -> URL? {
+        let sessionID = folderSessionID
+        let targetURL = activeTargetURL ?? setTargetFolder(for: activeSlot)
+        // The folder picker runs a modal event loop, so the selection or quit state may have changed.
+        guard let targetURL, folderSessionID == sessionID, cullableImageURL == sourceURL else { return nil }
 
         let sourceDir = sourceURL.deletingLastPathComponent()
         if FileOperations.isSameDirectory(sourceDir, targetURL) {
             showToast("Target folder is the same as source", isError: true)
-            return
+            return nil
         }
 
         guard FileOperations.directoryExists(at: targetURL) else {
             showToast("Target folder not found: \(targetURL.lastPathComponent)", isError: true)
-            return
+            return nil
         }
 
-        let originalIndex = currentIndex
-        images.remove(at: originalIndex)
-        currentIndex = images.isEmpty ? 0 : min(originalIndex, images.count - 1)
-        loadCurrentImage()
-        showToast("Moved → \(targetURL.lastPathComponent)/")
-
-        let ops = fileOperations
-        let loader = imageLoader
-        ops.enqueue { [weak self] in
-            do {
-                let destURL = try await ops.move(sourceURL: sourceURL, to: targetURL)
-                await loader.evict(url: sourceURL)
-                guard let self else { return }
-                await MainActor.run {
-                    self.pushUndo(.moved(sourceURL: sourceURL, destinationURL: destURL, originalIndex: originalIndex))
-                }
-            } catch {
-                guard let self else { return }
-                await MainActor.run {
-                    self.restoreFailedRemoval(url: sourceURL, at: originalIndex)
-                    self.showToast("Move failed: \(error.localizedDescription)", isError: true)
-                }
-            }
-        }
+        return targetURL
     }
 
-    public func trashCurrentImage() {
-        guard let sourceURL = currentImageURL else { return }
-
-        let originalIndex = currentIndex
-        images.remove(at: originalIndex)
-        currentIndex = images.isEmpty ? 0 : min(originalIndex, images.count - 1)
-        loadCurrentImage()
-        showToast("Moved to Trash")
+    private func enqueue(_ operation: CullingOperation, for sourceURL: URL) {
+        let sessionID = folderSessionID
+        if operation.removesSource {
+            updateImageList(removing: sourceURL)
+        } else {
+            nextImage()
+        }
 
         let ops = fileOperations
         let loader = imageLoader
         ops.enqueue { [weak self] in
             do {
-                let trashedURL = try await ops.trash(sourceURL: sourceURL)
-                await loader.evict(url: sourceURL)
+                let action = try await operation.perform(on: sourceURL, using: ops)
+                if operation.removesSource {
+                    await loader.evict(url: sourceURL)
+                }
                 guard let self else { return }
-                await MainActor.run {
-                    if let trashedURL {
-                        self.pushUndo(.trashed(originalURL: sourceURL, trashedURL: trashedURL, originalIndex: originalIndex))
+                await Self.onFileOperationRunLoop {
+                    guard self.folderSessionID == sessionID else {
+                        self.reconcileExternalCompletion(
+                            removing: operation.removesSource ? sourceURL : nil,
+                            adding: action?.destinationURL
+                        )
+                        return
                     }
+                    if let action, action.canUndo { self.pushUndo(action) }
+                    self.showToast(operation.successMessage)
                 }
             } catch {
                 guard let self else { return }
-                await MainActor.run {
-                    self.restoreFailedRemoval(url: sourceURL, at: originalIndex)
-                    self.showToast("Trash failed: \(error.localizedDescription)", isError: true)
+                await Self.onFileOperationRunLoop {
+                    if self.folderSessionID == sessionID {
+                        let sourceExists = FileManager.default.fileExists(atPath: sourceURL.path)
+                        let restoredURL = operation.removesSource && sourceExists ? sourceURL : nil
+                        self.updateImageList(adding: restoredURL, selecting: sourceURL)
+                    }
+                    self.showToast("\(operation.name) failed for \(sourceURL.lastPathComponent): \(error.localizedDescription)", isError: true)
                 }
             }
         }
     }
 
     public func undo() {
+        guard !isTerminating else { return }
+        let sessionID = folderSessionID
         let ops = fileOperations
         ops.enqueue { [weak self] in
             guard let self else { return }
-            let action: UndoAction? = await MainActor.run {
-                self.undoStack.popLast()
+            let action: UndoAction? = await Self.onFileOperationRunLoop {
+                guard self.folderSessionID == sessionID else { return nil }
+                return self.undoStack.last
             }
             guard let action else { return }
 
             do {
                 try await ops.performUndo(action)
-                await MainActor.run {
-                    self.applyUndoUI(action)
+                await Self.onFileOperationRunLoop {
+                    let restoredURL = action.removedSource ? action.sourceURL : nil
+                    guard self.folderSessionID == sessionID else {
+                        self.reconcileExternalCompletion(removing: action.destinationURL, adding: restoredURL)
+                        return
+                    }
+                    self.undoStack.removeLast()
+                    self.updateImageList(adding: restoredURL, selecting: action.sourceURL)
                     self.showToast("Undone")
                 }
             } catch {
-                await MainActor.run {
-                    let message = (error as? FileOperationError)?.localizedDescription
-                        ?? "Cannot undo: file no longer exists"
-                    self.showToast(message, isError: true)
+                await Self.onFileOperationRunLoop {
+                    if self.folderSessionID == sessionID,
+                       (error as? FileOperationError)?.canRetryUndo == false {
+                        self.undoStack.removeLast()
+                    }
+                    self.showToast(error.localizedDescription, isError: true)
                 }
+            }
+        }
+    }
+
+    func prepareToTerminate(onReady: @escaping @MainActor @Sendable () -> Void) {
+        guard !isTerminating else { return }
+        isTerminating = true
+        fileOperations.enqueue {
+            await Self.onFileOperationRunLoop(onReady)
+        }
+    }
+
+    private nonisolated static func onFileOperationRunLoop<Value: Sendable>(
+        _ action: @escaping @MainActor @Sendable () -> Value
+    ) async -> Value {
+        await withCheckedContinuation { completion in
+            // AppKit runs the modal-panel loop while it waits for the termination reply.
+            RunLoop.main.perform(inModes: [.default, .modalPanel]) {
+                completion.resume(returning: MainActor.assumeIsolated(action))
             }
         }
     }
@@ -991,13 +1021,6 @@ public final class AppState {
 
     // MARK: - Private Helpers
 
-    private func resolveTargetFolderForOperation() -> URL? {
-        if let active = activeTargetURL {
-            return active
-        }
-        return setTargetFolder(for: activeSlot)
-    }
-
     private func pushUndo(_ action: UndoAction) {
         undoStack.append(action)
         if undoStack.count > Self.maxUndoCount {
@@ -1005,27 +1028,38 @@ public final class AppState {
         }
     }
 
-    private func restoreFailedRemoval(url: URL, at index: Int) {
-        let insertIndex = min(index, images.count)
-        if !images.contains(url) {
-            images.insert(url, at: insertIndex)
+    // A folder opened while an operation is pending may have been scanned before the file changed.
+    private func reconcileExternalCompletion(removing source: URL?, adding destination: URL?) {
+        let removed = source.flatMap(visibleURL(for:)).flatMap {
+            FileManager.default.fileExists(atPath: $0.path) ? nil : $0
         }
-        currentIndex = insertIndex
-        loadCurrentImage()
+        let added = destination.flatMap(visibleURL(for:)).flatMap {
+            FileManager.default.fileExists(atPath: $0.path) ? $0 : nil
+        }
+        guard removed != nil || added != nil else { return }
+        updateImageList(removing: removed, adding: added)
     }
 
-    private func applyUndoUI(_ action: UndoAction) {
-        switch action {
-        case .copied(_, let originalIndex):
-            if images.indices.contains(originalIndex) {
-                currentIndex = originalIndex
-                loadCurrentImage()
-            }
-        case .moved(let sourceURL, _, let originalIndex),
-             .trashed(let sourceURL, _, let originalIndex):
-            let insertIndex = min(originalIndex, images.count)
-            images.insert(sourceURL, at: insertIndex)
-            currentIndex = insertIndex
+    private func visibleURL(for file: URL) -> URL? {
+        guard let folder = currentFolderURL,
+              FileOperations.isSameDirectory(file.deletingLastPathComponent(), folder) else { return nil }
+        return folder.appendingPathComponent(file.lastPathComponent).standardizedFileURL
+    }
+
+    private func updateImageList(removing removed: URL? = nil, adding added: URL? = nil, selecting selection: URL? = nil) {
+        let previous = currentImageURL
+        if let removed, let index = previous == removed ? currentIndex : images.firstIndex(of: removed) {
+            images.remove(at: index)
+        }
+        if let added, !images.contains(added) {
+            images = sortedURLs(images + [added])
+        }
+        if let selected = selection ?? previous, selected != removed, let index = images.firstIndex(of: selected) {
+            currentIndex = index
+        } else {
+            currentIndex = min(currentIndex, max(0, images.count - 1))
+        }
+        if previous != currentImageURL {
             loadCurrentImage()
         }
     }

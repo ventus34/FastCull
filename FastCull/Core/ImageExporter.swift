@@ -65,6 +65,33 @@ public enum ExportResizeMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum ExportSize: Sendable {
+    case original
+    case maxEdge(Int)
+    case percent(Int)
+    case custom(width: Int, height: Int)
+
+    func dimensions(forWidth width: Int, height: Int) -> (width: Int, height: Int) {
+        let scale: Double
+        switch self {
+        case .original:
+            return (width, height)
+        case .maxEdge(let limit):
+            let longest = max(width, height)
+            guard limit > 0, longest > limit else { return (width, height) }
+            scale = Double(limit) / Double(longest)
+        case .percent(let value):
+            scale = Double(min(max(value, 1), 100)) / 100.0
+        case .custom(let targetWidth, let targetHeight):
+            return (targetWidth, targetHeight)
+        }
+        return (
+            max(1, Int((Double(width) * scale).rounded())),
+            max(1, Int((Double(height) * scale).rounded()))
+        )
+    }
+}
+
 public enum DownsamplingAlgorithm: String, CaseIterable, Identifiable, Sendable {
     case lanczos
     case bicubic
@@ -100,10 +127,9 @@ public struct ExportRequest: Sendable {
     public let destinationURL: URL
     public let format: ExportFormat
     public let quality: Double
-    public let targetWidth: Int
-    public let targetHeight: Int
     public let algorithm: DownsamplingAlgorithm
     public let preserveMetadata: Bool
+    let size: ExportSize
 
     public init(
         sourceURL: URL,
@@ -115,12 +141,31 @@ public struct ExportRequest: Sendable {
         algorithm: DownsamplingAlgorithm,
         preserveMetadata: Bool
     ) {
+        self.init(
+            sourceURL: sourceURL,
+            destinationURL: destinationURL,
+            format: format,
+            quality: quality,
+            size: .custom(width: targetWidth, height: targetHeight),
+            algorithm: algorithm,
+            preserveMetadata: preserveMetadata
+        )
+    }
+
+    init(
+        sourceURL: URL,
+        destinationURL: URL,
+        format: ExportFormat,
+        quality: Double,
+        size: ExportSize,
+        algorithm: DownsamplingAlgorithm,
+        preserveMetadata: Bool
+    ) {
         self.sourceURL = sourceURL
         self.destinationURL = destinationURL
         self.format = format
         self.quality = quality
-        self.targetWidth = targetWidth
-        self.targetHeight = targetHeight
+        self.size = size
         self.algorithm = algorithm
         self.preserveMetadata = preserveMetadata
     }
@@ -212,10 +257,11 @@ public enum ImageExporter {
 
     public static func export(_ request: ExportRequest) throws -> ExportResult {
         let decoded = try ImageLoader.decodeFullResolutionImage(at: request.sourceURL)
+        let target = request.size.dimensions(forWidth: decoded.pixelWidth, height: decoded.pixelHeight)
         let outputImage = try resize(
             decoded.cgImage,
-            toWidth: request.targetWidth,
-            height: request.targetHeight,
+            toWidth: target.width,
+            height: target.height,
             algorithm: request.algorithm
         )
 

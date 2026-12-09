@@ -7,9 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.0)"
+        description: "Existing release tag (e.g. v1.0.0)"
         required: true
-        default: "v1.0.0"
         type: string
 
 permissions:
@@ -23,6 +22,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - name: Show toolchain versions
         run: |
@@ -79,10 +80,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          git fetch --no-tags origin "refs/tags/$RELEASE_TAG"
+          if [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::Release tag $RELEASE_TAG does not match the built commit"
+            exit 1
+          fi
+
           gh release create "$RELEASE_TAG" \
             "build/FastCull-${APP_VERSION}-macos-universal.zip" \
             "build/FastCull-${APP_VERSION}-macos-universal.dmg" \
             "build/SHA256SUMS.txt" \
-            --target "$GITHUB_SHA" \
+            --verify-tag \
             --title "FastCull ${RELEASE_TAG}" \
             --generate-notes

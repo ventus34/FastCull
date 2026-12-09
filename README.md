@@ -45,6 +45,7 @@ swift test
 
 # Run unit tests with Command Line Tools only (without Xcode.app)
 swift test --disable-xctest --enable-swift-testing \
+  -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing \
   -Xswiftc -F -Xswiftc /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
   -Xlinker -F -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
   -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks
@@ -63,3 +64,5 @@ open build/FastCull.app
 git tag v1.0.0
 git push origin v1.0.0
 ```
+
+To run the release workflow manually, enter an existing version tag. The workflow builds the commit the tag points to and verifies the tag before publishing.

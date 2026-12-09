@@ -57,7 +57,7 @@ struct ExportSheetView: View {
             Text("Save / Convert Image")
                 .font(.system(size: 15, weight: .semibold))
 
-            if let url = appState.currentImageURL {
+            if let url = appState.exportSourceURL {
                 Text("\(url.lastPathComponent) · \(options.sourceWidth) × \(options.sourceHeight)")
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(.secondary)

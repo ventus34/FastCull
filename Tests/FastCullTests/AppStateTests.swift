@@ -74,7 +74,7 @@ final class AppStateTests {
             pickerCalls += 1
             return self.targetDir
         }
-        state.openFolder(sourceDir)
+        try await openFolderWithCachedPreviews(state)
         state.copyCurrentImage()
 
         await state.fileOperations.waitUntilIdle()
@@ -87,14 +87,14 @@ final class AppStateTests {
     }
 
     @Test
-    func sameSourceAndTargetBlocksCopyAndMove() throws {
+    func sameSourceAndTargetBlocksCopyAndMove() async throws {
         try writeDummyPNG(named: "a.png", in: sourceDir)
         try writeDummyPNG(named: "b.png", in: sourceDir)
 
         let state = AppState(userDefaults: userDefaults) { _, _ in
             self.sourceDir
         }
-        state.openFolder(sourceDir)
+        try await openFolderWithCachedPreviews(state)
         state.setTargetFolder(for: 1)
 
         state.copyCurrentImage()
@@ -109,7 +109,7 @@ final class AppStateTests {
     }
 
     @Test
-    func deletedTargetFolderAbortsGracefullyWithoutAdvancing() throws {
+    func deletedTargetFolderAbortsGracefullyWithoutAdvancing() async throws {
         try writeDummyPNG(named: "a.png", in: sourceDir)
         try writeDummyPNG(named: "b.png", in: sourceDir)
 
@@ -119,7 +119,7 @@ final class AppStateTests {
         let state = AppState(userDefaults: userDefaults) { _, _ in
             ephemeralTarget
         }
-        state.openFolder(sourceDir)
+        try await openFolderWithCachedPreviews(state)
         state.setTargetFolder(for: 1)
         try FileManager.default.removeItem(at: ephemeralTarget)
 
@@ -138,7 +138,7 @@ final class AppStateTests {
         let state = AppState(userDefaults: userDefaults) { _, _ in
             self.targetDir
         }
-        state.openFolder(sourceDir)
+        try await openFolderWithCachedPreviews(state)
         state.setTargetFolder(for: 1)
         state.nextImage()
         #expect(state.currentIndex == 1)
@@ -166,7 +166,7 @@ final class AppStateTests {
         let state = AppState(userDefaults: userDefaults) { _, _ in
             self.targetDir
         }
-        state.openFolder(sourceDir)
+        try await openFolderWithCachedPreviews(state)
         state.setTargetFolder(for: 1)
 
         for _ in 0..<10 {
@@ -221,7 +221,7 @@ final class AppStateTests {
         let state = AppState(userDefaults: userDefaults) { _, _ in
             self.targetDir
         }
-        state.openFolder(sourceDir)
+        try await openFolderWithCachedPreviews(state)
         state.setTargetFolder(for: 1)
 
         for _ in 0..<55 {
@@ -264,10 +264,19 @@ final class AppStateTests {
     @Test
     func navigationKeepsPreviousImageUntilNewImageDecodes() async throws {
         let first = try writeDummyPNG(named: "1_first.png", in: sourceDir)
-        let second = try writeDummyPNG(named: "2_second.png", in: sourceDir)
+        for index in 2..<8 {
+            try writeDummyPNG(named: "\(index)_neighbor.png", in: sourceDir)
+        }
+        let last = try writeDummyPNG(named: "8_last.png", in: sourceDir)
 
-        let state = AppState(userDefaults: userDefaults)
+        let ops = FileOperations { url in
+            let destination = self.targetDir.appendingPathComponent("trashed-\(url.lastPathComponent)")
+            try FileManager.default.moveItem(at: url, to: destination)
+            return destination
+        }
+        let state = AppState(fileOperations: ops, userDefaults: userDefaults, folderPicker: { _, _ in self.targetDir })
         state.openFolder(sourceDir)
+        state.setTargetFolder(for: 1)
 
         for _ in 0..<50 where state.currentLoadedImageURL != first.standardizedFileURL {
             try await Task.sleep(nanoseconds: 20_000_000)
@@ -275,22 +284,33 @@ final class AppStateTests {
         let firstLoaded = try #require(state.currentLoadedImage)
         #expect(state.currentLoadedImageURL == first.standardizedFileURL)
 
-        // Evict second image so navigating to it takes the async cache-miss path
-        await state.imageLoader.evict(url: second)
-        state.nextImage()
+        state.jumpToLast()
 
         // Immediately after navigation (before async decode completes), previous image remains displayed
-        #expect(state.currentImageURL == second.standardizedFileURL)
+        #expect(state.currentImageURL == last.standardizedFileURL)
         #expect(state.currentLoadedImage != nil)
         #expect(state.currentLoadedImage?.cgImage === firstLoaded.cgImage)
         #expect(state.currentLoadedImageURL == first.standardizedFileURL)
+        #expect(!state.canCullCurrentImage)
+        state.copyCurrentImage()
+        state.moveCurrentImage()
+        state.trashCurrentImage()
 
-        for _ in 0..<50 where state.currentLoadedImageURL != second.standardizedFileURL {
+        await ops.waitUntilIdle()
+        #expect(state.images.count == 8)
+        #expect(state.undoStack.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: targetDir.path).isEmpty)
+
+        for _ in 0..<50 where state.currentLoadedImageURL != last.standardizedFileURL {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         #expect(state.currentLoadedImage != nil)
-        #expect(state.currentLoadedImageURL == second.standardizedFileURL)
+        #expect(state.currentLoadedImageURL == last.standardizedFileURL)
         #expect(state.currentLoadedImage?.cgImage !== firstLoaded.cgImage)
+        #expect(state.canCullCurrentImage)
+        state.moveCurrentImage()
+        await ops.waitUntilIdle()
+        #expect(FileManager.default.fileExists(atPath: targetDir.appendingPathComponent(last.lastPathComponent).path))
     }
 
     @Test
@@ -486,7 +506,162 @@ final class AppStateTests {
         #expect(restored.targetSlots[2] == nil)
     }
 
+    @Test
+    func failedCopyReselectsSourceForRetry() async throws {
+        let first = try writeDummyPNG(named: "a.png", in: sourceDir)
+        let second = try writeDummyPNG(named: "b.png", in: sourceDir)
+        let state = AppState(userDefaults: userDefaults) { _, _ in self.targetDir }
+        try await openFolderWithCachedPreviews(state)
+        state.setTargetFolder(for: 1)
+
+        let gate = pauseFileOperations(state.fileOperations)
+        defer { gate.finish() }
+        state.copyCurrentImage()
+        #expect(state.currentImageURL == second.standardizedFileURL)
+        #expect(state.toast?.text.hasPrefix("Copied") == false)
+        try FileManager.default.removeItem(at: targetDir)
+
+        gate.finish()
+        await state.fileOperations.waitUntilIdle()
+        #expect(state.currentImageURL == first.standardizedFileURL)
+        #expect(state.toast?.isError == true)
+        #expect(state.undoStack.isEmpty)
+
+        try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: false)
+        state.copyCurrentImage()
+        await state.fileOperations.waitUntilIdle()
+        #expect(state.currentImageURL == second.standardizedFileURL)
+        #expect(FileManager.default.fileExists(atPath: targetDir.appendingPathComponent("a.png").path))
+        #expect(state.toast?.text.hasPrefix("Copied") == true)
+    }
+
+    @Test(arguments: [false, true])
+    func pendingMoveKeepsNewFolderIndependent(fail: Bool) async throws {
+        let original = try writeDummyPNG(named: "a.png", in: sourceDir)
+        let otherFolder = tempDir.appendingPathComponent("Other", isDirectory: true)
+        try FileManager.default.createDirectory(at: otherFolder, withIntermediateDirectories: false)
+        let otherImage = try writeDummyPNG(named: "b.png", in: otherFolder)
+        let state = AppState(userDefaults: userDefaults) { _, _ in self.targetDir }
+        try await openFolderWithCachedPreviews(state)
+        state.setTargetFolder(for: 1)
+
+        let gate = pauseFileOperations(state.fileOperations)
+        defer { gate.finish() }
+        state.moveCurrentImage()
+        if fail {
+            try FileManager.default.removeItem(at: targetDir)
+        }
+        state.openFolder(otherFolder)
+        gate.finish()
+        await state.fileOperations.waitUntilIdle()
+
+        #expect(state.currentFolderURL == otherFolder.standardizedFileURL)
+        #expect(state.images == [otherImage.standardizedFileURL])
+        #expect(state.undoStack.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: original.path) == fail)
+        #expect(FileManager.default.fileExists(atPath: targetDir.appendingPathComponent("a.png").path) == !fail)
+    }
+
+    @Test(arguments: [false, true])
+    func pendingMoveUpdatesReopenedSourceOrDestination(openDestination: Bool) async throws {
+        let original = try writeDummyPNG(named: "a.png", in: sourceDir)
+        let destination = targetDir.appendingPathComponent("a.png")
+        let state = AppState(userDefaults: userDefaults) { _, _ in self.targetDir }
+        try await openFolderWithCachedPreviews(state)
+        state.setTargetFolder(for: 1)
+
+        let gate = pauseFileOperations(state.fileOperations)
+        defer { gate.finish() }
+        state.moveCurrentImage()
+        state.openFolder(openDestination ? targetDir : sourceDir)
+        #expect(state.images == (openDestination ? [] : [original.standardizedFileURL]))
+        gate.finish()
+        await state.fileOperations.waitUntilIdle()
+
+        #expect(state.images == (openDestination ? [destination.standardizedFileURL] : []))
+        #expect(state.undoStack.isEmpty)
+    }
+
+    @Test
+    func undoRestoresCurrentSortOrderAfterNameConflictClears() async throws {
+        let original = try writeDummyPNG(named: "a.png", in: sourceDir)
+        try writeDummyPNG(named: "b.png", in: sourceDir)
+        try writeDummyPNG(named: "c.png", in: sourceDir)
+        let state = AppState(userDefaults: userDefaults) { _, _ in self.targetDir }
+        try await openFolderWithCachedPreviews(state)
+        state.setTargetFolder(for: 1)
+        state.moveCurrentImage()
+        await state.fileOperations.waitUntilIdle()
+        state.toggleSortDirection()
+
+        let conflict = Data("a different file".utf8)
+        try conflict.write(to: original)
+        state.undo()
+        await state.fileOperations.waitUntilIdle()
+        #expect(try Data(contentsOf: original) == conflict)
+        #expect(state.toast?.isError == true)
+        #expect(state.undoStack.count == 1)
+
+        try FileManager.default.removeItem(at: original)
+        state.undo()
+        await state.fileOperations.waitUntilIdle()
+        #expect(state.images.map(\.lastPathComponent) == ["c.png", "b.png", "a.png"])
+        #expect(state.currentImageURL == original.standardizedFileURL)
+        #expect(state.undoStack.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: original.path))
+    }
+
+    @Test
+    func terminationWaitsForAcceptedOperationsAndStopsNewOnes() async throws {
+        try writeDummyPNG(named: "a.png", in: sourceDir)
+        let second = try writeDummyPNG(named: "b.png", in: sourceDir)
+        let destination = targetDir.appendingPathComponent("a.png")
+        let state = AppState(userDefaults: userDefaults) { _, _ in self.targetDir }
+        try await openFolderWithCachedPreviews(state)
+        state.setTargetFolder(for: 1)
+
+        let gate = pauseFileOperations(state.fileOperations)
+        defer { gate.finish() }
+        state.moveCurrentImage()
+        let (ready, signalReady) = AsyncStream<Bool>.makeStream()
+        var terminationAcknowledged = false
+        state.prepareToTerminate {
+            terminationAcknowledged = true
+            signalReady.yield(FileManager.default.fileExists(atPath: destination.path))
+            signalReady.finish()
+        }
+        #expect(!state.canCullCurrentImage)
+        state.moveCurrentImage()
+        state.undo()
+        #expect(state.images == [second.standardizedFileURL])
+        await Task.yield()
+        #expect(!terminationAcknowledged)
+
+        gate.finish()
+        var result = ready.makeAsyncIterator()
+        #expect(await result.next() == true)
+        await state.fileOperations.waitUntilIdle()
+        #expect(FileManager.default.fileExists(atPath: second.path))
+    }
+
     // MARK: - Helpers
+
+    private func openFolderWithCachedPreviews(_ state: AppState) async throws {
+        state.openFolder(sourceDir)
+        for url in state.images {
+            await state.imageLoader.cache.insert(try ImageLoader.decodeImage(at: url), for: url)
+        }
+        state.loadCurrentImage()
+        try #require(state.canCullCurrentImage)
+    }
+
+    private func pauseFileOperations(_ operations: FileOperations) -> AsyncStream<Void>.Continuation {
+        let (gate, continuation) = AsyncStream<Void>.makeStream()
+        operations.enqueue {
+            for await _ in gate {}
+        }
+        return continuation
+    }
 
     @discardableResult
     private func writeDummyPNG(named name: String, in folder: URL) throws -> URL {
