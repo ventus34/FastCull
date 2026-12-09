@@ -9,9 +9,9 @@ if [[ -n "${SWIFT_BUILD_FLAGS:-}" ]]; then
     read -r -a BUILD_FLAGS <<< "$SWIFT_BUILD_FLAGS"
 fi
 
-swift build -c release "${BUILD_FLAGS[@]}"
+swift build -c release ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"}
 
-BIN_PATH="$(swift build -c release "${BUILD_FLAGS[@]}" --show-bin-path)/FastCull"
+BIN_PATH="$(swift build -c release ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"} --show-bin-path)/FastCull"
 APP_DIR="$ROOT_DIR/build/FastCull.app"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
