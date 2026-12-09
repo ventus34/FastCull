@@ -22,17 +22,193 @@ public enum ImageFormat {
     }
 }
 
+public struct ExifMetadata: Equatable, Sendable {
+    public let lensModel: String?
+    public let focalLength: Double?
+    public let fNumber: Double?
+    public let dateTimeOriginal: Date?
+    public let exposureTime: Double?
+    public let iso: Int?
+    public let cameraModel: String?
+
+    public init(
+        lensModel: String? = nil,
+        focalLength: Double? = nil,
+        fNumber: Double? = nil,
+        dateTimeOriginal: Date? = nil,
+        exposureTime: Double? = nil,
+        iso: Int? = nil,
+        cameraModel: String? = nil
+    ) {
+        self.lensModel = lensModel
+        self.focalLength = focalLength
+        self.fNumber = fNumber
+        self.dateTimeOriginal = dateTimeOriginal
+        self.exposureTime = exposureTime
+        self.iso = iso
+        self.cameraModel = cameraModel
+    }
+
+    public var lensDisplayText: String? {
+        if let lensModel, !lensModel.isEmpty {
+            return lensModel
+        }
+        if let focalLength, focalLength > 0 {
+            return Self.formatFocalLength(focalLength)
+        }
+        return nil
+    }
+
+    public var apertureText: String? {
+        guard let fNumber, fNumber > 0 else { return nil }
+        let rounded = fNumber.rounded()
+        if abs(rounded - fNumber) < 0.05 {
+            return "f/\(Int(rounded))"
+        }
+        return String(format: "f/%.1f", fNumber)
+    }
+
+    public var dateText: String? {
+        guard let dateTimeOriginal else { return nil }
+        return Self.displayDateFormatter().string(from: dateTimeOriginal)
+    }
+
+    public var shutterText: String? {
+        guard let exposureTime, exposureTime > 0 else { return nil }
+        if exposureTime >= 1.0 {
+            let rounded = exposureTime.rounded()
+            if abs(rounded - exposureTime) < 0.05 {
+                return "\(Int(rounded))s"
+            }
+            return String(format: "%.1fs", exposureTime)
+        }
+        let denominator = max(1, Int((1.0 / exposureTime).rounded()))
+        return "1/\(denominator)s"
+    }
+
+    public var isEmpty: Bool {
+        lensDisplayText == nil && apertureText == nil && dateText == nil
+    }
+
+    public var tooltipSummary: String {
+        var lines: [String] = []
+        if let cameraModel, !cameraModel.isEmpty {
+            lines.append("Camera: \(cameraModel)")
+        }
+        if let lensModel, !lensModel.isEmpty {
+            lines.append("Lens: \(lensModel)")
+        }
+        if let focalLength, focalLength > 0 {
+            lines.append("Focal Length: \(Self.formatFocalLength(focalLength))")
+        }
+        if let apertureText {
+            lines.append("Aperture: \(apertureText)")
+        }
+        if let shutterText {
+            lines.append("Shutter: \(shutterText)")
+        }
+        if let iso, iso > 0 {
+            lines.append("ISO: \(iso)")
+        }
+        if let dateText {
+            lines.append("Captured: \(dateText)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    public static func parse(from properties: [CFString: Any]?) -> ExifMetadata? {
+        guard let properties else { return nil }
+        let exifDict = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        let auxDict = properties[kCGImagePropertyExifAuxDictionary] as? [CFString: Any]
+        let tiffDict = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+
+        let rawLens = (exifDict?[kCGImagePropertyExifLensModel] as? String)
+            ?? (auxDict?[kCGImagePropertyExifAuxLensModel] as? String)
+        let lensModel = rawLens?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLens = (lensModel?.isEmpty == false) ? lensModel : nil
+
+        let focalLength = (exifDict?[kCGImagePropertyExifFocalLength] as? NSNumber)?.doubleValue
+        let fNumber = (exifDict?[kCGImagePropertyExifFNumber] as? NSNumber)?.doubleValue
+        let exposureTime = (exifDict?[kCGImagePropertyExifExposureTime] as? NSNumber)?.doubleValue
+        let iso = (exifDict?[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber])?.first?.intValue
+
+        let rawCamera = (tiffDict?[kCGImagePropertyTIFFModel] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cameraModel = (rawCamera?.isEmpty == false) ? rawCamera : nil
+
+        let rawDateString = (exifDict?[kCGImagePropertyExifDateTimeOriginal] as? String)
+            ?? (exifDict?[kCGImagePropertyExifDateTimeDigitized] as? String)
+            ?? (tiffDict?[kCGImagePropertyTIFFDateTime] as? String)
+        let dateTimeOriginal = rawDateString.flatMap(parseExifDate)
+
+        let metadata = ExifMetadata(
+            lensModel: cleanLens,
+            focalLength: focalLength,
+            fNumber: fNumber,
+            dateTimeOriginal: dateTimeOriginal,
+            exposureTime: exposureTime,
+            iso: iso,
+            cameraModel: cameraModel
+        )
+
+        if metadata.isEmpty && cameraModel == nil && shutterTextIsNil(exposureTime) && iso == nil {
+            return nil
+        }
+        return metadata
+    }
+
+    private static func shutterTextIsNil(_ exposure: Double?) -> Bool {
+        guard let exposure, exposure > 0 else { return true }
+        return false
+    }
+
+    private static func formatFocalLength(_ value: Double) -> String {
+        let rounded = value.rounded()
+        if abs(rounded - value) < 0.05 {
+            return "\(Int(rounded))mm"
+        }
+        return String(format: "%.1fmm", value)
+    }
+
+    private static func parseExifDate(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+
+        for format in ["yyyy:MM:dd HH:mm:ss", "yyyy:MM:dd HH:mm:ss.SSS", "yyyy-MM-dd HH:mm:ss"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: trimmed) {
+                return date
+            }
+        }
+        return nil
+    }
+
+    private static func displayDateFormatter() -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }
+}
+
 public struct LoadedImage: @unchecked Sendable {
     public let cgImage: CGImage
     public let pixelWidth: Int
     public let pixelHeight: Int
     public let fileSize: Int64
+    public let exif: ExifMetadata?
 
-    public init(cgImage: CGImage, fileSize: Int64) {
+    public init(cgImage: CGImage, fileSize: Int64, exif: ExifMetadata? = nil) {
         self.cgImage = cgImage
         self.pixelWidth = cgImage.width
         self.pixelHeight = cgImage.height
         self.fileSize = fileSize
+        self.exif = exif
     }
 }
 
@@ -220,6 +396,14 @@ public actor ImageLoader {
     }
 
     public static func decodeImage(at url: URL) throws -> LoadedImage {
+        try decodeImage(at: url, allowRAWPreview: true)
+    }
+
+    public static func decodeFullResolutionImage(at url: URL) throws -> LoadedImage {
+        try decodeImage(at: url, allowRAWPreview: false)
+    }
+
+    private static func decodeImage(at url: URL, allowRAWPreview: Bool) throws -> LoadedImage {
         let fileSize = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
 
         let sourceOptions: [CFString: Any] = [
@@ -230,12 +414,13 @@ public actor ImageLoader {
         }
 
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let exif = ExifMetadata.parse(from: properties)
         let rawOrientation = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value ?? 1
         let orientation = CGImagePropertyOrientation(rawValue: rawOrientation) ?? .up
         let origWidth = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
         let origHeight = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
 
-        if ImageFormat.isRAW(url) {
+        if allowRAWPreview && ImageFormat.isRAW(url) {
             let maxPixelSize = max(origWidth, origHeight, 6000)
             let previewOptions: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageIfAbsent: false,
@@ -248,7 +433,7 @@ public actor ImageLoader {
                     || preview.height >= 1024
                     || (origWidth > 0 && preview.width >= origWidth)
                 if largeEnough {
-                    return LoadedImage(cgImage: preview, fileSize: fileSize)
+                    return LoadedImage(cgImage: preview, fileSize: fileSize, exif: exif)
                 }
             }
         }
@@ -261,7 +446,7 @@ public actor ImageLoader {
         }
 
         let orientedImage = orientation == .up ? cgImage : orientCGImage(cgImage, orientation: orientation)
-        return LoadedImage(cgImage: orientedImage, fileSize: fileSize)
+        return LoadedImage(cgImage: orientedImage, fileSize: fileSize, exif: exif)
     }
 
     static func orientCGImage(_ cgImage: CGImage, orientation: CGImagePropertyOrientation) -> CGImage {

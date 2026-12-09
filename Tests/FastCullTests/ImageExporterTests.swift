@@ -1,0 +1,319 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+@testable import FastCull
+
+@Suite
+final class ImageExporterTests {
+    private let tempDir: URL
+
+    init() throws {
+        tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FastCullExporterTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    @Test
+    func exifMetadataParsingAndFormatting() async throws {
+        let url = tempDir.appendingPathComponent("exif.jpg")
+        let cgImage = makeTestCGImage(width: 80, height: 60)
+
+        let props: [CFString: Any] = [
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFModel: "Sony ILCE-7M4"
+            ],
+            kCGImagePropertyExifDictionary: [
+                kCGImagePropertyExifLensModel: "FE 35mm F1.4 GM",
+                kCGImagePropertyExifFocalLength: 35.0,
+                kCGImagePropertyExifFNumber: 2.8,
+                kCGImagePropertyExifExposureTime: 0.004,
+                kCGImagePropertyExifISOSpeedRatings: [100],
+                kCGImagePropertyExifDateTimeOriginal: "2026:08:14 17:32:10"
+            ]
+        ]
+
+        try writeImage(cgImage, to: url, type: UTType.jpeg.identifier as CFString, properties: props)
+
+        let loaded = try await ImageLoader().loadImage(at: url)
+        let exif = try #require(loaded.exif)
+
+        #expect(exif.lensDisplayText == "FE 35mm F1.4 GM")
+        #expect(exif.apertureText == "f/2.8")
+        #expect(exif.dateText == "2026-08-14 17:32")
+        #expect(exif.shutterText == "1/250s")
+        #expect(exif.iso == 100)
+        #expect(exif.cameraModel == "Sony ILCE-7M4")
+        #expect(!exif.isEmpty)
+        #expect(exif.tooltipSummary.contains("FE 35mm F1.4 GM"))
+        #expect(exif.tooltipSummary.contains("f/2.8"))
+    }
+
+    @Test
+    func integerApertureFormatsWithoutDecimal() {
+        let exif = ExifMetadata(focalLength: 50.0, fNumber: 8.0)
+        #expect(exif.lensDisplayText == "50mm")
+        #expect(exif.apertureText == "f/8")
+    }
+
+    @Test
+    func exportAllFormats() throws {
+        let sourceURL = tempDir.appendingPathComponent("src.png")
+        let cgImage = makeTestCGImage(width: 64, height: 48)
+        try writeImage(cgImage, to: sourceURL, type: UTType.png.identifier as CFString)
+
+        for format in ExportFormat.allCases {
+            let destURL = tempDir.appendingPathComponent("out.\(format.fileExtension)")
+            let request = ExportRequest(
+                sourceURL: sourceURL,
+                destinationURL: destURL,
+                format: format,
+                quality: 0.85,
+                targetWidth: 64,
+                targetHeight: 48,
+                algorithm: .lanczos,
+                preserveMetadata: true
+            )
+            do {
+                let result = try ImageExporter.export(request)
+                #expect(result.width == 64)
+                #expect(result.height == 48)
+                #expect(result.fileSize > 0)
+                #expect(FileManager.default.fileExists(atPath: destURL.path))
+
+                let decoded = try ImageLoader.decodeImage(at: destURL)
+                #expect(decoded.pixelWidth == 64)
+                #expect(decoded.pixelHeight == 48)
+            } catch ImageExportError.failedToFinalize where format == .heic {
+                // HEIC encoding uses VideoToolbox XPC, which is unavailable in headless VMs / sandboxed tests
+                continue
+            }
+        }
+    }
+
+    @Test
+    func downsampleAllAlgorithmsPreserveColorSpaceAndDimensions() throws {
+        let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let sourceURL = tempDir.appendingPathComponent("big_p3.png")
+        let cgImage = makeTestCGImage(width: 200, height: 100, colorSpace: p3)
+        try writeImage(cgImage, to: sourceURL, type: UTType.png.identifier as CFString)
+
+        for algo in DownsamplingAlgorithm.allCases {
+            let destURL = tempDir.appendingPathComponent("out_\(algo.rawValue).png")
+            let request = ExportRequest(
+                sourceURL: sourceURL,
+                destinationURL: destURL,
+                format: .png,
+                quality: 0.9,
+                targetWidth: 100,
+                targetHeight: 50,
+                algorithm: algo,
+                preserveMetadata: true
+            )
+            let result = try ImageExporter.export(request)
+            #expect(result.width == 100)
+            #expect(result.height == 50)
+
+            let decoded = try ImageLoader.decodeImage(at: destURL)
+            #expect(decoded.pixelWidth == 100)
+            #expect(decoded.pixelHeight == 50)
+            #expect(decoded.cgImage.colorSpace?.name == CGColorSpace.displayP3)
+        }
+    }
+
+    @Test
+    func exportPreservesMetadataAndNormalizesExifOrientation() throws {
+        // Source stored as 60x120 with EXIF orientation 6 (.right) -> visual 120x60
+        let sourceURL = tempDir.appendingPathComponent("rotated.jpg")
+        let cgImage = makeTestCGImage(width: 60, height: 120)
+        let props: [CFString: Any] = [
+            kCGImagePropertyOrientation: 6,
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFOrientation: 6,
+                kCGImagePropertyTIFFModel: "Fujifilm X-T5"
+            ],
+            kCGImagePropertyExifDictionary: [
+                kCGImagePropertyExifLensModel: "XF 23mm F1.4",
+                kCGImagePropertyExifFNumber: 2.0
+            ]
+        ]
+        try writeImage(cgImage, to: sourceURL, type: UTType.jpeg.identifier as CFString, properties: props)
+
+        let preservedURL = tempDir.appendingPathComponent("preserved.jpg")
+        _ = try ImageExporter.export(
+            ExportRequest(
+                sourceURL: sourceURL,
+                destinationURL: preservedURL,
+                format: .jpeg,
+                quality: 0.9,
+                targetWidth: 60,
+                targetHeight: 30,
+                algorithm: .lanczos,
+                preserveMetadata: true
+            )
+        )
+
+        let source = try #require(CGImageSourceCreateWithURL(preservedURL as CFURL, nil))
+        let outProps = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        #expect((outProps[kCGImagePropertyOrientation] as? NSNumber)?.intValue == 1)
+        let decoded = try ImageLoader.decodeImage(at: preservedURL)
+        #expect(decoded.pixelWidth == 60)
+        #expect(decoded.pixelHeight == 30)
+        #expect(decoded.exif?.lensDisplayText == "XF 23mm F1.4")
+        #expect(decoded.exif?.apertureText == "f/2")
+
+        // With preserveMetadata = false, EXIF is stripped
+        let strippedURL = tempDir.appendingPathComponent("stripped.jpg")
+        _ = try ImageExporter.export(
+            ExportRequest(
+                sourceURL: sourceURL,
+                destinationURL: strippedURL,
+                format: .jpeg,
+                quality: 0.9,
+                targetWidth: 60,
+                targetHeight: 30,
+                algorithm: .bicubic,
+                preserveMetadata: false
+            )
+        )
+        let strippedDecoded = try ImageLoader.decodeImage(at: strippedURL)
+        #expect(strippedDecoded.exif?.lensDisplayText == nil)
+    }
+
+    @Test
+    @MainActor
+    func exportOptionsModesAndPersistence() {
+        let suiteName = "FastCullExportOptions-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let opts = ExportOptions(userDefaults: defaults)
+        opts.configure(forWidth: 4000, height: 2000)
+        #expect(opts.resolvedDimensions().width == 4000)
+        #expect(opts.resolvedDimensions().height == 2000)
+        #expect(!opts.isResizing)
+
+        opts.resizeMode = .maxEdge
+        opts.setMaxEdgePreset(2000)
+        #expect(opts.resolvedDimensions().width == 2000)
+        #expect(opts.resolvedDimensions().height == 1000)
+        #expect(opts.isResizing)
+
+        // Never upscales in maxEdge mode
+        opts.setMaxEdgePreset(8000)
+        #expect(opts.resolvedDimensions().width == 4000)
+        #expect(opts.resolvedDimensions().height == 2000)
+
+        opts.resizeMode = .percent
+        opts.setPercentPreset(25)
+        #expect(opts.resolvedDimensions().width == 1000)
+        #expect(opts.resolvedDimensions().height == 500)
+
+        opts.resizeMode = .custom
+        opts.lockAspectRatio = true
+        opts.updateCustomWidth("1200")
+        #expect(opts.customHeightText == "600")
+        #expect(opts.resolvedDimensions().width == 1200)
+        #expect(opts.resolvedDimensions().height == 600)
+
+        opts.format = .heic
+        opts.algorithm = .bicubic
+        opts.preserveMetadata = false
+
+        let restored = ExportOptions(userDefaults: defaults)
+        #expect(restored.format == .heic)
+        #expect(restored.algorithm == .bicubic)
+        #expect(!restored.preserveMetadata)
+        #expect(restored.resizeMode == .custom)
+    }
+
+    @Test
+    @MainActor
+    func appStatePerformExportWritesConvertedFile() async throws {
+        let suiteName = "FastCullExportAppState-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let srcURL = tempDir.appendingPathComponent("photo.png")
+        try writeImage(makeTestCGImage(width: 100, height: 50), to: srcURL, type: UTType.png.identifier as CFString)
+        let destURL = tempDir.appendingPathComponent("photo_converted.jpg")
+
+        let state = AppState(
+            userDefaults: defaults,
+            savePanelPicker: { _, _, _ in destURL }
+        )
+        state.openFolder(tempDir)
+        state.openExportSheet()
+        #expect(state.isShowingExportSheet)
+
+        state.exportOptions.format = .jpeg
+        state.exportOptions.resizeMode = .percent
+        state.exportOptions.setPercentPreset(50)
+        state.exportOptions.algorithm = .lanczos
+        state.performExport()
+
+        for _ in 0..<100 where state.isExporting || state.isShowingExportSheet {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        #expect(!state.isExporting)
+        #expect(!state.isShowingExportSheet)
+        #expect(FileManager.default.fileExists(atPath: destURL.path))
+        let decoded = try ImageLoader.decodeImage(at: destURL)
+        #expect(decoded.pixelWidth == 50)
+        #expect(decoded.pixelHeight == 25)
+    }
+
+    // MARK: - Helpers
+
+    private func makeTestCGImage(
+        width: Int,
+        height: Int,
+        colorSpace: CGColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    ) -> CGImage {
+        var bytes = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let idx = (y * width + x) * 4
+                bytes[idx + 0] = UInt8((x * 255) / max(1, width - 1))
+                bytes[idx + 1] = UInt8((y * 255) / max(1, height - 1))
+                bytes[idx + 2] = 120
+                bytes[idx + 3] = 255
+            }
+        }
+        let provider = CGDataProvider(data: Data(bytes) as CFData)!
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )!
+    }
+
+    private func writeImage(
+        _ cgImage: CGImage,
+        to url: URL,
+        type: CFString,
+        properties: [CFString: Any]? = nil
+    ) throws {
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type, 1, nil) else {
+            throw NSError(domain: "ImageExporterTests", code: 1)
+        }
+        CGImageDestinationAddImage(dest, cgImage, properties as CFDictionary?)
+        if !CGImageDestinationFinalize(dest) {
+            throw NSError(domain: "ImageExporterTests", code: 2)
+        }
+    }
+}

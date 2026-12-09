@@ -53,6 +53,14 @@ struct MainWindowView: View {
         .onDisappear {
             appState.stopKeyboardMonitoring()
         }
+        .sheet(
+            isPresented: Binding(
+                get: { appState.isShowingExportSheet },
+                set: { if !$0 { appState.cancelExportSheet() } }
+            )
+        ) {
+            ExportSheetView(appState: appState)
+        }
     }
 
     @ViewBuilder

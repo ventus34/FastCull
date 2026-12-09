@@ -17,6 +17,7 @@ public final class KeyboardMonitor {
         public let undo: () -> Void
         public let toggleZoom: () -> Void
         public let openFolder: () -> Void
+        public let save: () -> Void
         public let shouldIgnoreEvents: () -> Bool
 
         public init(
@@ -34,6 +35,7 @@ public final class KeyboardMonitor {
             undo: @escaping () -> Void,
             toggleZoom: @escaping () -> Void,
             openFolder: @escaping () -> Void,
+            save: @escaping () -> Void = {},
             shouldIgnoreEvents: @escaping () -> Bool = { false }
         ) {
             self.next = next
@@ -50,6 +52,7 @@ public final class KeyboardMonitor {
             self.undo = undo
             self.toggleZoom = toggleZoom
             self.openFolder = openFolder
+            self.save = save
             self.shouldIgnoreEvents = shouldIgnoreEvents
         }
     }
@@ -161,6 +164,11 @@ public final class KeyboardMonitor {
             return nil
         case "d":
             actions.trash()
+            return nil
+        case "s":
+            if !event.isARepeat {
+                actions.save()
+            }
             return nil
         case "t":
             if !event.isARepeat {

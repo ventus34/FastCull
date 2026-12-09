@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
+import ImageIO
 import Observation
+import UniformTypeIdentifiers
 
 public enum SortField: String, CaseIterable, Identifiable, Sendable {
     case name
@@ -45,6 +47,185 @@ public struct ToastMessage: Equatable, Identifiable, Sendable {
 
 @Observable
 @MainActor
+public final class ExportOptions {
+    public var format: ExportFormat = .jpeg { didSet { persist() } }
+    public var quality: Double = 0.90 { didSet { persist() } }
+    public var resizeMode: ExportResizeMode = .original { didSet { persist() } }
+    public var maxEdge: Int = 2048 { didSet { persist() } }
+    public var percent: Int = 50 { didSet { persist() } }
+    public var lockAspectRatio: Bool = true { didSet { persist() } }
+    public var algorithm: DownsamplingAlgorithm = .lanczos { didSet { persist() } }
+    public var preserveMetadata: Bool = true { didSet { persist() } }
+
+    public private(set) var sourceWidth: Int = 1
+    public private(set) var sourceHeight: Int = 1
+    public var customWidthText: String = "1"
+    public var customHeightText: String = "1"
+    public var maxEdgeText: String = "2048"
+    public var percentText: String = "50"
+
+    private let userDefaults: UserDefaults
+    private var isLoadingDefaults = false
+
+    private enum DefaultsKey {
+        static let format = "FastCull.export.format"
+        static let quality = "FastCull.export.quality"
+        static let resizeMode = "FastCull.export.resizeMode"
+        static let maxEdge = "FastCull.export.maxEdge"
+        static let percent = "FastCull.export.percent"
+        static let lockAspectRatio = "FastCull.export.lockAspectRatio"
+        static let algorithm = "FastCull.export.algorithm"
+        static let preserveMetadata = "FastCull.export.preserveMetadata"
+    }
+
+    public init(userDefaults: UserDefaults = .standard) {
+        self.userDefaults = userDefaults
+        loadDefaults()
+    }
+
+    private func loadDefaults() {
+        isLoadingDefaults = true
+        defer { isLoadingDefaults = false }
+
+        if let rawFormat = userDefaults.string(forKey: DefaultsKey.format),
+           let f = ExportFormat(rawValue: rawFormat) {
+            format = f
+        }
+        if userDefaults.object(forKey: DefaultsKey.quality) != nil {
+            quality = min(max(userDefaults.double(forKey: DefaultsKey.quality), 0.1), 1.0)
+        }
+        if let rawMode = userDefaults.string(forKey: DefaultsKey.resizeMode),
+           let m = ExportResizeMode(rawValue: rawMode) {
+            resizeMode = m
+        }
+        if userDefaults.object(forKey: DefaultsKey.maxEdge) != nil {
+            let v = max(16, userDefaults.integer(forKey: DefaultsKey.maxEdge))
+            maxEdge = v
+            maxEdgeText = String(v)
+        }
+        if userDefaults.object(forKey: DefaultsKey.percent) != nil {
+            let p = min(max(userDefaults.integer(forKey: DefaultsKey.percent), 1), 100)
+            percent = p
+            percentText = String(p)
+        }
+        if userDefaults.object(forKey: DefaultsKey.lockAspectRatio) != nil {
+            lockAspectRatio = userDefaults.bool(forKey: DefaultsKey.lockAspectRatio)
+        }
+        if let rawAlgo = userDefaults.string(forKey: DefaultsKey.algorithm),
+           let a = DownsamplingAlgorithm(rawValue: rawAlgo) {
+            algorithm = a
+        }
+        if userDefaults.object(forKey: DefaultsKey.preserveMetadata) != nil {
+            preserveMetadata = userDefaults.bool(forKey: DefaultsKey.preserveMetadata)
+        }
+    }
+
+    private func persist() {
+        guard !isLoadingDefaults else { return }
+        userDefaults.set(format.rawValue, forKey: DefaultsKey.format)
+        userDefaults.set(quality, forKey: DefaultsKey.quality)
+        userDefaults.set(resizeMode.rawValue, forKey: DefaultsKey.resizeMode)
+        userDefaults.set(maxEdge, forKey: DefaultsKey.maxEdge)
+        userDefaults.set(percent, forKey: DefaultsKey.percent)
+        userDefaults.set(lockAspectRatio, forKey: DefaultsKey.lockAspectRatio)
+        userDefaults.set(algorithm.rawValue, forKey: DefaultsKey.algorithm)
+        userDefaults.set(preserveMetadata, forKey: DefaultsKey.preserveMetadata)
+    }
+
+    public func configure(forWidth width: Int, height: Int) {
+        sourceWidth = max(1, width)
+        sourceHeight = max(1, height)
+        customWidthText = String(sourceWidth)
+        customHeightText = String(sourceHeight)
+    }
+
+    public func setMaxEdgePreset(_ value: Int) {
+        let clamped = max(1, value)
+        maxEdge = clamped
+        maxEdgeText = String(clamped)
+    }
+
+    public func updateMaxEdgeText(_ text: String) {
+        maxEdgeText = text
+        if let parsed = Int(text.trimmingCharacters(in: .whitespaces)), parsed > 0 {
+            maxEdge = parsed
+        }
+    }
+
+    public func setPercentPreset(_ value: Int) {
+        let clamped = min(max(value, 1), 100)
+        percent = clamped
+        percentText = String(clamped)
+    }
+
+    public func updatePercentText(_ text: String) {
+        percentText = text
+        if let parsed = Int(text.trimmingCharacters(in: .whitespaces)), parsed >= 1 {
+            percent = min(parsed, 100)
+        }
+    }
+
+    public func updateCustomWidth(_ text: String) {
+        customWidthText = text
+        guard lockAspectRatio,
+              let w = Int(text.trimmingCharacters(in: .whitespaces)),
+              w > 0,
+              sourceWidth > 0 else { return }
+        let syncedHeight = max(1, Int((Double(w) * Double(sourceHeight) / Double(sourceWidth)).rounded()))
+        customHeightText = String(syncedHeight)
+    }
+
+    public func updateCustomHeight(_ text: String) {
+        customHeightText = text
+        guard lockAspectRatio,
+              let h = Int(text.trimmingCharacters(in: .whitespaces)),
+              h > 0,
+              sourceHeight > 0 else { return }
+        let syncedWidth = max(1, Int((Double(h) * Double(sourceWidth) / Double(sourceHeight)).rounded()))
+        customWidthText = String(syncedWidth)
+    }
+
+    public func resolvedDimensions() -> (width: Int, height: Int) {
+        let srcW = max(1, sourceWidth)
+        let srcH = max(1, sourceHeight)
+
+        switch resizeMode {
+        case .original:
+            return (srcW, srcH)
+
+        case .maxEdge:
+            let longest = max(srcW, srcH)
+            guard maxEdge > 0, longest > maxEdge else {
+                return (srcW, srcH)
+            }
+            let scale = Double(maxEdge) / Double(longest)
+            return (
+                max(1, Int((Double(srcW) * scale).rounded())),
+                max(1, Int((Double(srcH) * scale).rounded()))
+            )
+
+        case .percent:
+            let factor = Double(min(max(percent, 1), 100)) / 100.0
+            return (
+                max(1, Int((Double(srcW) * factor).rounded())),
+                max(1, Int((Double(srcH) * factor).rounded()))
+            )
+
+        case .custom:
+            let w = max(1, Int(customWidthText.trimmingCharacters(in: .whitespaces)) ?? srcW)
+            let h = max(1, Int(customHeightText.trimmingCharacters(in: .whitespaces)) ?? srcH)
+            return (w, h)
+        }
+    }
+
+    public var isResizing: Bool {
+        let resolved = resolvedDimensions()
+        return resolved.width != sourceWidth || resolved.height != sourceHeight
+    }
+}
+
+@Observable
+@MainActor
 public final class AppState {
     public static let maxUndoCount = 50
     public static let slotRange = 1...5
@@ -66,12 +247,16 @@ public final class AppState {
     public private(set) var toast: ToastMessage?
     public var isDropTargeted: Bool = false
     public var isEditingJumpIndex: Bool = false
+    public var isShowingExportSheet: Bool = false
+    public private(set) var isExporting: Bool = false
+    public let exportOptions: ExportOptions
 
     public let imageLoader: ImageLoader
     public let fileOperations: FileOperations
 
     private let userDefaults: UserDefaults
     private var folderPicker: @MainActor (_ title: String, _ message: String?) -> URL?
+    private var savePanelPicker: @MainActor (_ directory: URL, _ defaultName: String, _ utType: UTType) -> URL?
     private var keyboardMonitor: KeyboardMonitor?
     private var loadTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
@@ -100,14 +285,29 @@ public final class AppState {
         imageLoader: ImageLoader = ImageLoader(),
         fileOperations: FileOperations = FileOperations(),
         userDefaults: UserDefaults = .standard,
-        folderPicker: (@MainActor (_ title: String, _ message: String?) -> URL?)? = nil
+        folderPicker: (@MainActor (_ title: String, _ message: String?) -> URL?)? = nil,
+        savePanelPicker: (@MainActor (_ directory: URL, _ defaultName: String, _ utType: UTType) -> URL?)? = nil
     ) {
         self.imageLoader = imageLoader
         self.fileOperations = fileOperations
         self.userDefaults = userDefaults
+        self.exportOptions = ExportOptions(userDefaults: userDefaults)
         self.folderPicker = folderPicker ?? Self.defaultFolderPicker
+        self.savePanelPicker = savePanelPicker ?? Self.defaultSavePanelPicker
         loadPersistedSlots()
         loadPersistedSort()
+    }
+
+    private static func defaultSavePanelPicker(directory: URL, defaultName: String, utType: UTType) -> URL? {
+        let panel = NSSavePanel()
+        panel.title = "Save Converted Image"
+        panel.directoryURL = directory
+        panel.nameFieldStringValue = defaultName
+        panel.allowedContentTypes = [utType]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        let response = panel.runModal()
+        return response == .OK ? panel.url : nil
     }
 
     private static func defaultFolderPicker(title: String, message: String?) -> URL? {
@@ -376,6 +576,88 @@ public final class AppState {
     public func revealCurrentInFinder() {
         guard let url = currentImageURL else { return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    // MARK: - Save / Convert Export
+
+    public func openExportSheet() {
+        guard let url = currentImageURL else { return }
+
+        let dimensions: (width: Int, height: Int)
+        if let loaded = currentLoadedImage, currentLoadedImageURL == url {
+            dimensions = (loaded.pixelWidth, loaded.pixelHeight)
+        } else if let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+                  let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+                  w > 0, h > 0 {
+            let rawOrientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value ?? 1
+            let swapsAxes = [5, 6, 7, 8].contains(Int(rawOrientation))
+            dimensions = swapsAxes ? (h, w) : (w, h)
+        } else {
+            dimensions = (1920, 1080)
+        }
+
+        exportOptions.configure(forWidth: dimensions.width, height: dimensions.height)
+        isShowingExportSheet = true
+    }
+
+    public func cancelExportSheet() {
+        guard !isExporting else { return }
+        isShowingExportSheet = false
+    }
+
+    public func performExport() {
+        guard let sourceURL = currentImageURL, !isExporting else { return }
+
+        let format = exportOptions.format
+        let stem = sourceURL.deletingPathExtension().lastPathComponent
+        let candidateName = "\(stem).\(format.fileExtension)"
+        let defaultName: String
+        if candidateName.caseInsensitiveCompare(sourceURL.lastPathComponent) == .orderedSame {
+            defaultName = "\(stem)_export.\(format.fileExtension)"
+        } else {
+            defaultName = candidateName
+        }
+
+        let directory = sourceURL.deletingLastPathComponent()
+        guard let destinationURL = savePanelPicker(directory, defaultName, format.utType) else {
+            return
+        }
+
+        let targetDims = exportOptions.resolvedDimensions()
+        let request = ExportRequest(
+            sourceURL: sourceURL,
+            destinationURL: destinationURL,
+            format: format,
+            quality: exportOptions.quality,
+            targetWidth: targetDims.width,
+            targetHeight: targetDims.height,
+            algorithm: exportOptions.algorithm,
+            preserveMetadata: exportOptions.preserveMetadata
+        )
+
+        isExporting = true
+        Task { [weak self] in
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try ImageExporter.export(request)
+                }.value
+
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isExporting = false
+                    self.isShowingExportSheet = false
+                    self.showToast("Saved → \(destinationURL.lastPathComponent) (\(result.width) × \(result.height))")
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isExporting = false
+                    self.showToast("Save failed: \(error.localizedDescription)", isError: true)
+                }
+            }
+        }
     }
 
     // MARK: - Sorting
@@ -691,7 +973,11 @@ public final class AppState {
                 undo: { [weak self] in self?.undo() },
                 toggleZoom: { [weak self] in self?.toggleZoom() },
                 openFolder: { [weak self] in self?.openFolderPicker() },
-                shouldIgnoreEvents: { [weak self] in self?.isEditingJumpIndex == true }
+                save: { [weak self] in self?.openExportSheet() },
+                shouldIgnoreEvents: { [weak self] in
+                    guard let self else { return false }
+                    return self.isEditingJumpIndex || self.isShowingExportSheet
+                }
             )
         )
         monitor.start()

@@ -82,6 +82,13 @@ struct StatusBarView: View {
                         .foregroundStyle(.white.opacity(0.62))
                         .fixedSize()
                 }
+
+                if let loaded = appState.currentLoadedImage,
+                   appState.currentLoadedImageURL == url,
+                   let exif = loaded.exif,
+                   !exif.isEmpty {
+                    exifStrip(exif)
+                }
             } else if let folder = appState.currentFolderURL {
                 Text(folder.lastPathComponent)
                     .font(.system(size: 11))
@@ -214,6 +221,14 @@ struct StatusBarView: View {
             }
 
             iconButton(
+                systemName: "square.and.arrow.down",
+                isDisabled: !hasImage,
+                help: "Save / Convert Image (S)"
+            ) {
+                appState.openExportSheet()
+            }
+
+            iconButton(
                 systemName: "arrow.up.forward.square",
                 isDisabled: !hasImage,
                 help: "Reveal in Finder"
@@ -325,6 +340,29 @@ struct StatusBarView: View {
                     } ?? "Slot \(slot): Unset (click or press \(slot) to assign)"
                 )
             }
+        }
+    }
+
+    @ViewBuilder
+    private func exifStrip(_ exif: ExifMetadata) -> some View {
+        let parts = [exif.lensDisplayText, exif.apertureText, exif.dateText].compactMap { $0 }
+        if !parts.isEmpty {
+            HStack(spacing: 6) {
+                Text("·")
+                    .foregroundStyle(.white.opacity(0.32))
+                ForEach(Array(parts.enumerated()), id: \.offset) { idx, part in
+                    if idx > 0 {
+                        Text("·")
+                            .foregroundStyle(.white.opacity(0.32))
+                    }
+                    Text(part)
+                        .lineLimit(1)
+                }
+            }
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.58))
+            .fixedSize(horizontal: false, vertical: true)
+            .help(exif.tooltipSummary)
         }
     }
 

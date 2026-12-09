@@ -1,0 +1,551 @@
+import Accelerate
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+public enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
+    case jpeg
+    case png
+    case heic
+    case tiff
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .jpeg: return "JPEG"
+        case .png: return "PNG"
+        case .heic: return "HEIC"
+        case .tiff: return "TIFF"
+        }
+    }
+
+    public var fileExtension: String {
+        switch self {
+        case .jpeg: return "jpg"
+        case .png: return "png"
+        case .heic: return "heic"
+        case .tiff: return "tiff"
+        }
+    }
+
+    public var utType: UTType {
+        switch self {
+        case .jpeg: return .jpeg
+        case .png: return .png
+        case .heic: return .heic
+        case .tiff: return .tiff
+        }
+    }
+
+    public var supportsQuality: Bool {
+        switch self {
+        case .jpeg, .heic: return true
+        case .png, .tiff: return false
+        }
+    }
+}
+
+public enum ExportResizeMode: String, CaseIterable, Identifiable, Sendable {
+    case original
+    case maxEdge
+    case percent
+    case custom
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .original: return "Original"
+        case .maxEdge: return "Max Edge"
+        case .percent: return "Percent"
+        case .custom: return "Custom"
+        }
+    }
+}
+
+public enum DownsamplingAlgorithm: String, CaseIterable, Identifiable, Sendable {
+    case lanczos
+    case bicubic
+    case cgHigh
+    case bilinear
+    case nearest
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .lanczos: return "Lanczos (Accelerate)"
+        case .bicubic: return "Bicubic (Catmull-Rom)"
+        case .cgHigh: return "Core Graphics High"
+        case .bilinear: return "Bilinear"
+        case .nearest: return "Nearest Neighbor"
+        }
+    }
+
+    public var shortDescription: String {
+        switch self {
+        case .lanczos: return "Sharpest photographic downsampling (vImage Lanczos-3)"
+        case .bicubic: return "Anti-aliased Catmull-Rom bicubic scaling with minimal ringing"
+        case .cgHigh: return "Native Quartz high-quality interpolation"
+        case .bilinear: return "Fast, soft linear interpolation"
+        case .nearest: return "No interpolation (preserves hard pixel edges)"
+        }
+    }
+}
+
+public struct ExportRequest: Sendable {
+    public let sourceURL: URL
+    public let destinationURL: URL
+    public let format: ExportFormat
+    public let quality: Double
+    public let targetWidth: Int
+    public let targetHeight: Int
+    public let algorithm: DownsamplingAlgorithm
+    public let preserveMetadata: Bool
+
+    public init(
+        sourceURL: URL,
+        destinationURL: URL,
+        format: ExportFormat,
+        quality: Double,
+        targetWidth: Int,
+        targetHeight: Int,
+        algorithm: DownsamplingAlgorithm,
+        preserveMetadata: Bool
+    ) {
+        self.sourceURL = sourceURL
+        self.destinationURL = destinationURL
+        self.format = format
+        self.quality = quality
+        self.targetWidth = targetWidth
+        self.targetHeight = targetHeight
+        self.algorithm = algorithm
+        self.preserveMetadata = preserveMetadata
+    }
+}
+
+public struct ExportResult: Sendable {
+    public let width: Int
+    public let height: Int
+    public let fileSize: Int64
+}
+
+public enum ImageExportError: LocalizedError, Sendable {
+    case invalidDimensions
+    case failedToResize
+    case failedToCreateDestination
+    case failedToFinalize
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidDimensions:
+            return "Invalid output dimensions"
+        case .failedToResize:
+            return "Failed to resize image"
+        case .failedToCreateDestination:
+            return "Could not create destination image file"
+        case .failedToFinalize:
+            return "Failed to write output image"
+        }
+    }
+}
+
+public enum ImageExporter {
+    public static func resize(
+        _ cgImage: CGImage,
+        toWidth width: Int,
+        height: Int,
+        algorithm: DownsamplingAlgorithm
+    ) throws -> CGImage {
+        guard width > 0, height > 0 else {
+            throw ImageExportError.invalidDimensions
+        }
+        if cgImage.width == width && cgImage.height == height {
+            return cgImage
+        }
+
+        let targetColorSpace = preferredRGBColorSpace(for: cgImage)
+
+        switch algorithm {
+        case .lanczos:
+            return try resizeWithAccelerateLanczos(
+                cgImage,
+                width: width,
+                height: height,
+                colorSpace: targetColorSpace
+            )
+        case .bicubic:
+            return try resizeWithBicubic(
+                cgImage,
+                width: width,
+                height: height,
+                colorSpace: targetColorSpace
+            )
+        case .cgHigh:
+            return try resizeWithCGContext(
+                cgImage,
+                width: width,
+                height: height,
+                colorSpace: targetColorSpace,
+                quality: .high
+            )
+        case .bilinear:
+            return try resizeWithCGContext(
+                cgImage,
+                width: width,
+                height: height,
+                colorSpace: targetColorSpace,
+                quality: .medium
+            )
+        case .nearest:
+            return try resizeWithCGContext(
+                cgImage,
+                width: width,
+                height: height,
+                colorSpace: targetColorSpace,
+                quality: .none
+            )
+        }
+    }
+
+    public static func export(_ request: ExportRequest) throws -> ExportResult {
+        let decoded = try ImageLoader.decodeFullResolutionImage(at: request.sourceURL)
+        let outputImage = try resize(
+            decoded.cgImage,
+            toWidth: request.targetWidth,
+            height: request.targetHeight,
+            algorithm: request.algorithm
+        )
+
+        var destinationProps: [CFString: Any] = [:]
+
+        if request.preserveMetadata,
+           let source = CGImageSourceCreateWithURL(request.sourceURL as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+           let sourceProps = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+            destinationProps = sourceProps
+            destinationProps[kCGImagePropertyOrientation] = 1
+            destinationProps[kCGImagePropertyPixelWidth] = outputImage.width
+            destinationProps[kCGImagePropertyPixelHeight] = outputImage.height
+
+            if var tiffDict = destinationProps[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+                tiffDict[kCGImagePropertyTIFFOrientation] = 1
+                destinationProps[kCGImagePropertyTIFFDictionary] = tiffDict
+            }
+        }
+
+        if request.format.supportsQuality {
+            let clampedQuality = min(max(request.quality, 0.1), 1.0)
+            destinationProps[kCGImageDestinationLossyCompressionQuality] = clampedQuality
+        }
+
+        let uti = request.format.utType.identifier as CFString
+        guard let destination = CGImageDestinationCreateWithURL(
+            request.destinationURL as CFURL,
+            uti,
+            1,
+            nil
+        ) else {
+            throw ImageExportError.failedToCreateDestination
+        }
+
+        CGImageDestinationAddImage(destination, outputImage, destinationProps as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            throw ImageExportError.failedToFinalize
+        }
+
+        let fileSize = Int64((try? request.destinationURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        return ExportResult(
+            width: outputImage.width,
+            height: outputImage.height,
+            fileSize: fileSize
+        )
+    }
+
+    // MARK: - Resizers
+
+    private static func preferredRGBColorSpace(for cgImage: CGImage) -> CGColorSpace {
+        if let cs = cgImage.colorSpace, cs.model == .rgb, cs.supportsOutput {
+            return cs
+        }
+        return CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    }
+
+    private static func makeBGRA8888Format(colorSpace: CGColorSpace) -> vImage_CGImageFormat {
+        let bitmapInfo = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        )
+        return vImage_CGImageFormat(
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            colorSpace: Unmanaged.passUnretained(colorSpace),
+            bitmapInfo: bitmapInfo,
+            version: 0,
+            decode: nil,
+            renderingIntent: .defaultIntent
+        )
+    }
+
+    private static func resizeWithAccelerateLanczos(
+        _ cgImage: CGImage,
+        width: Int,
+        height: Int,
+        colorSpace: CGColorSpace
+    ) throws -> CGImage {
+        var format = makeBGRA8888Format(colorSpace: colorSpace)
+
+        var sourceBuffer = vImage_Buffer()
+        let initSourceErr = vImageBuffer_InitWithCGImage(
+            &sourceBuffer,
+            &format,
+            nil,
+            cgImage,
+            vImage_Flags(kvImageNoFlags)
+        )
+        guard initSourceErr == kvImageNoError else {
+            if sourceBuffer.data != nil { free(sourceBuffer.data) }
+            throw ImageExportError.failedToResize
+        }
+        defer {
+            if sourceBuffer.data != nil { free(sourceBuffer.data) }
+        }
+
+        var destBuffer = vImage_Buffer()
+        let initDestErr = vImageBuffer_Init(
+            &destBuffer,
+            vImagePixelCount(height),
+            vImagePixelCount(width),
+            format.bitsPerPixel,
+            vImage_Flags(kvImageNoFlags)
+        )
+        guard initDestErr == kvImageNoError else {
+            if destBuffer.data != nil { free(destBuffer.data) }
+            throw ImageExportError.failedToResize
+        }
+        defer {
+            if destBuffer.data != nil { free(destBuffer.data) }
+        }
+
+        let scaleErr = vImageScale_ARGB8888(
+            &sourceBuffer,
+            &destBuffer,
+            nil,
+            vImage_Flags(kvImageHighQualityResampling)
+        )
+        guard scaleErr == kvImageNoError else {
+            throw ImageExportError.failedToResize
+        }
+
+        var createErr: vImage_Error = kvImageNoError
+        guard let output = vImageCreateCGImageFromBuffer(
+            &destBuffer,
+            &format,
+            nil,
+            nil,
+            vImage_Flags(kvImageNoFlags),
+            &createErr
+        )?.takeRetainedValue(), createErr == kvImageNoError else {
+            throw ImageExportError.failedToResize
+        }
+        return output
+    }
+
+    private struct ResampleTap {
+        let startIndex: Int
+        let weights: [Double]
+    }
+
+    private static func catmullRomWeight(_ x: Double) -> Double {
+        let t = abs(x)
+        if t < 1.0 {
+            return (1.5 * t - 2.5) * t * t + 1.0
+        } else if t < 2.0 {
+            return ((-0.5 * t + 2.5) * t - 4.0) * t + 2.0
+        }
+        return 0.0
+    }
+
+    private static func buildBicubicTaps(sourceLength: Int, targetLength: Int) -> [ResampleTap] {
+        let ratio = Double(sourceLength) / Double(targetLength)
+        let filterScale = max(1.0, ratio)
+        let radius = 2.0 * filterScale
+
+        return (0..<targetLength).map { dstIdx in
+            let center = (Double(dstIdx) + 0.5) * ratio - 0.5
+            let minIdx = max(0, Int(floor(center - radius)))
+            let maxIdx = min(sourceLength - 1, Int(ceil(center + radius)))
+
+            var weights: [Double] = []
+            weights.reserveCapacity(maxIdx - minIdx + 1)
+            var sum = 0.0
+
+            for srcIdx in minIdx...maxIdx {
+                let w = catmullRomWeight((Double(srcIdx) - center) / filterScale)
+                weights.append(w)
+                sum += w
+            }
+
+            if abs(sum) > 1e-9 {
+                for i in weights.indices {
+                    weights[i] /= sum
+                }
+            } else {
+                weights = [1.0]
+                return ResampleTap(startIndex: min(max(0, Int(center.rounded())), sourceLength - 1), weights: weights)
+            }
+
+            return ResampleTap(startIndex: minIdx, weights: weights)
+        }
+    }
+
+    private static func clampByte(_ value: Double) -> UInt8 {
+        if value <= 0.0 { return 0 }
+        if value >= 255.0 { return 255 }
+        return UInt8(value.rounded())
+    }
+
+    private static func resizeWithBicubic(
+        _ cgImage: CGImage,
+        width: Int,
+        height: Int,
+        colorSpace: CGColorSpace
+    ) throws -> CGImage {
+        var format = makeBGRA8888Format(colorSpace: colorSpace)
+
+        var sourceBuffer = vImage_Buffer()
+        let initSourceErr = vImageBuffer_InitWithCGImage(
+            &sourceBuffer,
+            &format,
+            nil,
+            cgImage,
+            vImage_Flags(kvImageNoFlags)
+        )
+        guard initSourceErr == kvImageNoError, let srcData = sourceBuffer.data else {
+            if sourceBuffer.data != nil { free(sourceBuffer.data) }
+            throw ImageExportError.failedToResize
+        }
+        defer { free(srcData) }
+
+        var destBuffer = vImage_Buffer()
+        let initDestErr = vImageBuffer_Init(
+            &destBuffer,
+            vImagePixelCount(height),
+            vImagePixelCount(width),
+            format.bitsPerPixel,
+            vImage_Flags(kvImageNoFlags)
+        )
+        guard initDestErr == kvImageNoError, let dstData = destBuffer.data else {
+            if destBuffer.data != nil { free(destBuffer.data) }
+            throw ImageExportError.failedToResize
+        }
+        defer { free(dstData) }
+
+        let srcW = Int(sourceBuffer.width)
+        let srcH = Int(sourceBuffer.height)
+        let srcRowBytes = Int(sourceBuffer.rowBytes)
+        let dstRowBytes = Int(destBuffer.rowBytes)
+
+        let xTaps = buildBicubicTaps(sourceLength: srcW, targetLength: width)
+        let yTaps = buildBicubicTaps(sourceLength: srcH, targetLength: height)
+
+        let srcBytes = srcData.assumingMemoryBound(to: UInt8.self)
+        let dstBytes = dstData.assumingMemoryBound(to: UInt8.self)
+
+        // Pass 1: Horizontal resample (srcW x srcH -> width x srcH) in Double precision
+        var temp = [Double](repeating: 0.0, count: width * srcH * 4)
+        for y in 0..<srcH {
+            let rowPtr = srcBytes.advanced(by: y * srcRowBytes)
+            let tempRowBase = y * width * 4
+            for x in 0..<width {
+                let tap = xTaps[x]
+                var b = 0.0, g = 0.0, r = 0.0, a = 0.0
+                for (offset, w) in tap.weights.enumerated() {
+                    let px = (tap.startIndex + offset) * 4
+                    b += Double(rowPtr[px]) * w
+                    g += Double(rowPtr[px + 1]) * w
+                    r += Double(rowPtr[px + 2]) * w
+                    a += Double(rowPtr[px + 3]) * w
+                }
+                let outIdx = tempRowBase + x * 4
+                temp[outIdx] = b
+                temp[outIdx + 1] = g
+                temp[outIdx + 2] = r
+                temp[outIdx + 3] = a
+            }
+        }
+
+        // Pass 2: Vertical resample (width x srcH -> width x height)
+        for y in 0..<height {
+            let tap = yTaps[y]
+            let dstRow = dstBytes.advanced(by: y * dstRowBytes)
+            for x in 0..<width {
+                var b = 0.0, g = 0.0, r = 0.0, a = 0.0
+                for (offset, w) in tap.weights.enumerated() {
+                    let tempIdx = ((tap.startIndex + offset) * width + x) * 4
+                    b += temp[tempIdx] * w
+                    g += temp[tempIdx + 1] * w
+                    r += temp[tempIdx + 2] * w
+                    a += temp[tempIdx + 3] * w
+                }
+                let dstIdx = x * 4
+                dstRow[dstIdx] = clampByte(b)
+                dstRow[dstIdx + 1] = clampByte(g)
+                dstRow[dstIdx + 2] = clampByte(r)
+                dstRow[dstIdx + 3] = clampByte(a)
+            }
+        }
+
+        var createErr: vImage_Error = kvImageNoError
+        guard let output = vImageCreateCGImageFromBuffer(
+            &destBuffer,
+            &format,
+            nil,
+            nil,
+            vImage_Flags(kvImageNoFlags),
+            &createErr
+        )?.takeRetainedValue(), createErr == kvImageNoError else {
+            throw ImageExportError.failedToResize
+        }
+        return output
+    }
+
+    private static func resizeWithCGContext(
+        _ cgImage: CGImage,
+        width: Int,
+        height: Int,
+        colorSpace: CGColorSpace,
+        quality: CGInterpolationQuality
+    ) throws -> CGImage {
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) ?? CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: bitmapInfo
+        )
+
+        guard let ctx = context else {
+            throw ImageExportError.failedToResize
+        }
+
+        ctx.interpolationQuality = quality
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        guard let output = ctx.makeImage() else {
+            throw ImageExportError.failedToResize
+        }
+        return output
+    }
+}

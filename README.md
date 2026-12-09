@@ -27,6 +27,7 @@ Minimalist, zero-latency photo culling application for macOS 14.0+ (Sonoma / Seq
 | `C` | Copy to active target folder & advance |
 | `M` | Move to active target folder & advance |
 | `D` / `Backspace` | Move to Trash & advance |
+| `S` | Save / Convert image (format, resolution, downsampling) |
 | `T` | Set target folder for active slot |
 | `1` – `5` | Switch active target slot (prompts if empty) |
 | `Cmd + Z` | Undo last Copy, Move, or Trash |
