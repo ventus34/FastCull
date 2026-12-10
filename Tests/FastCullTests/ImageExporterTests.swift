@@ -48,6 +48,7 @@ final class ImageExporterTests {
         #expect(exif.dateText == "2026-08-14 17:32")
         #expect(exif.shutterText == "1/250s")
         #expect(exif.iso == 100)
+        #expect(exif.isoText == "ISO 100")
         #expect(exif.cameraModel == "Sony ILCE-7M4")
         #expect(!exif.isEmpty)
         #expect(exif.tooltipSummary.contains("FE 35mm F1.4 GM"))
@@ -59,6 +60,19 @@ final class ImageExporterTests {
         let exif = ExifMetadata(focalLength: 50.0, fNumber: 8.0)
         #expect(exif.lensDisplayText == "50mm")
         #expect(exif.apertureText == "f/8")
+    }
+
+    @Test
+    func exposureAloneIsVisibleAndFormatsFractionalSeconds() throws {
+        let exif = try #require(ExifMetadata.parse(from: [
+            kCGImagePropertyExifDictionary: [kCGImagePropertyExifExposureTime: 0.8]
+        ]))
+        #expect(!exif.isEmpty)
+        #expect(exif.shutterText == "0.8s")
+        #expect(exif.tooltipSummary.contains("0.8s"))
+        #expect(ExifMetadata(exposureTime: 2.5).shutterText == "2.5s")
+        #expect(ExifMetadata(exposureTime: .infinity).isEmpty)
+        #expect(ExifMetadata(exposureTime: .leastNonzeroMagnitude).shutterText != nil)
     }
 
     @Test

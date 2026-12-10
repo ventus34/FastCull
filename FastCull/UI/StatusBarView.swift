@@ -12,29 +12,29 @@ struct StatusBarView: View {
     }()
 
     var body: some View {
-        HStack(spacing: 10) {
-            leftInfo
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        GeometryReader { geometry in
+            let compact = geometry.size.width < 900
+            HStack(spacing: compact ? 6 : 10) {
+                leftInfo(compact: compact)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-            if !appState.images.isEmpty {
-                centerNavigator
-                    .fixedSize()
+                if !appState.images.isEmpty {
+                    centerNavigator
+                        .fixedSize()
+                }
+
+                HStack(spacing: compact ? 5 : 8) {
+                    quickActions(compact: compact)
+                    barDivider
+                    sortControl(compact: compact)
+                    barDivider
+                    slotStrip(compact: compact)
+                }
+                .fixedSize()
             }
-
-            HStack(spacing: 8) {
-                quickActions
-
-                barDivider
-
-                sortControl
-
-                barDivider
-
-                slotStrip
-            }
-            .fixedSize()
+            .padding(.horizontal, compact ? 8 : 10)
+            .frame(height: geometry.size.height)
         }
-        .padding(.horizontal, 10)
         .frame(height: 30)
         .background(Color.black.opacity(0.68))
         .overlay(alignment: .top) {
@@ -52,8 +52,8 @@ struct StatusBarView: View {
 
     // MARK: - Left: Open Folder + File Metadata
 
-    private var leftInfo: some View {
-        HStack(spacing: 8) {
+    private func leftInfo(compact: Bool) -> some View {
+        HStack(spacing: compact ? 5 : 8) {
             iconButton(
                 systemName: "folder",
                 help: "Open Folder (⌘O)"
@@ -62,33 +62,7 @@ struct StatusBarView: View {
             }
 
             if let url = appState.currentImageURL {
-                Text(url.lastPathComponent)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-
-                if let loaded = appState.currentLoadedImage,
-                   appState.currentLoadedImageURL == url {
-                    Text("\(loaded.pixelWidth) × \(loaded.pixelHeight)")
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.62))
-                        .fixedSize()
-                }
-
-                if let fileSize = appState.currentFileSize, fileSize > 0 {
-                    Text(Self.byteFormatter.string(fromByteCount: fileSize))
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.62))
-                        .fixedSize()
-                }
-
-                if let loaded = appState.currentLoadedImage,
-                   appState.currentLoadedImageURL == url,
-                   let exif = loaded.exif,
-                   !exif.isEmpty {
-                    exifStrip(exif)
-                }
+                imageInfo(for: url)
             } else if let folder = appState.currentFolderURL {
                 Text(folder.lastPathComponent)
                     .font(.system(size: 11))
@@ -98,6 +72,65 @@ struct StatusBarView: View {
                 Text("No folder open")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.45))
+            }
+        }
+    }
+
+    private func imageInfo(for url: URL) -> some View {
+        let filename = url.lastPathComponent
+        let loaded = appState.currentLoadedImageURL == url ? appState.currentLoadedImage : nil
+        let exif = loaded?.exif
+        let lens = exif?.lensDisplayText
+        let aperture = exif?.apertureText
+        let shutter = exif?.shutterText
+        let iso = exif?.isoText
+        let dimensions = loaded.map { "\($0.pixelWidth) × \($0.pixelHeight)" }
+        let size = appState.currentFileSize.flatMap { bytes in
+            bytes > 0 ? Self.byteFormatter.string(fromByteCount: bytes) : nil
+        }
+        let fileDetails = [dimensions, size].compactMap { $0 }
+        let cameraDetails = [lens, aperture, shutter, iso].compactMap { $0 }
+        let exposure = [aperture, shutter].compactMap { $0 }
+        let tooltip = ([filename] + fileDetails + [exif?.tooltipSummary].compactMap { $0 })
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+
+        return ViewThatFits(in: .horizontal) {
+            imageInfoRow(filename, details: fileDetails + cameraDetails)
+            if !cameraDetails.isEmpty {
+                imageInfoRow(filename, details: cameraDetails, filenameWidth: 160)
+            }
+            imageInfoRow(
+                filename,
+                details: exposure.isEmpty ? [iso ?? lens].compactMap { $0 } : exposure,
+                fallbackDetail: exposure.count > 1 ? shutter : nil
+            )
+        }
+        .help(tooltip)
+    }
+
+    private func imageInfoRow(
+        _ filename: String,
+        details: [String],
+        filenameWidth: CGFloat? = nil,
+        fallbackDetail: String? = nil
+    ) -> some View {
+        HStack(spacing: 5) {
+            Text(filename)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: filenameWidth, alignment: .leading)
+
+            if !details.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    Text("· \(details.joined(separator: " · "))")
+                    if let fallbackDetail { Text("· \(fallbackDetail)") }
+                }
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.62))
+                .lineLimit(1)
+                .layoutPriority(1)
             }
         }
     }
@@ -161,12 +194,13 @@ struct StatusBarView: View {
 
     // MARK: - Right: Quick Actions + Sort + Target Slots
 
-    private var quickActions: some View {
+    private func quickActions(compact: Bool) -> some View {
         let hasImage = appState.currentImageURL != nil
         let canZoom = appState.currentLoadedImage != nil
         let canCull = appState.canCullCurrentImage
+        let iconWidth: CGFloat = compact ? 19 : 22
 
-        return HStack(spacing: 3) {
+        return HStack(spacing: compact ? 2 : 3) {
             Button {
                 appState.toggleZoom()
             } label: {
@@ -190,6 +224,7 @@ struct StatusBarView: View {
 
             iconButton(
                 systemName: "doc.on.doc",
+                width: iconWidth,
                 isDisabled: !canCull,
                 help: "Copy to Active Slot (C)"
             ) {
@@ -198,6 +233,7 @@ struct StatusBarView: View {
 
             iconButton(
                 systemName: "arrow.right.doc.on.clipboard",
+                width: iconWidth,
                 isDisabled: !canCull,
                 help: "Move to Active Slot (M)"
             ) {
@@ -206,6 +242,7 @@ struct StatusBarView: View {
 
             iconButton(
                 systemName: "trash",
+                width: iconWidth,
                 isDisabled: !canCull,
                 help: "Move to Trash (D / ⌫)"
             ) {
@@ -214,14 +251,16 @@ struct StatusBarView: View {
 
             iconButton(
                 systemName: "arrow.uturn.backward",
+                width: iconWidth,
                 isDisabled: !appState.canUndo,
-                help: "Undo Last Action (⌘Z)"
+                help: undoHelp
             ) {
                 appState.undo()
             }
 
             iconButton(
                 systemName: "square.and.arrow.down",
+                width: iconWidth,
                 isDisabled: !hasImage,
                 help: "Save / Convert Image (S)"
             ) {
@@ -230,6 +269,7 @@ struct StatusBarView: View {
 
             iconButton(
                 systemName: "arrow.up.forward.square",
+                width: iconWidth,
                 isDisabled: !hasImage,
                 help: "Reveal in Finder"
             ) {
@@ -238,7 +278,18 @@ struct StatusBarView: View {
         }
     }
 
-    private var sortControl: some View {
+    private var undoHelp: String {
+        guard let action = appState.undoStack.last else { return "Undo Last Action (⌘Z)" }
+        let name: String
+        switch action {
+        case .copied: name = "Copy"
+        case .moved: name = "Move"
+        case .trashed: name = "Trash"
+        }
+        return "Undo \(name) · \(action.sourceURL.lastPathComponent) (⌘Z)"
+    }
+
+    private func sortControl(compact: Bool) -> some View {
         HStack(spacing: 2) {
             Menu {
                 ForEach(SortField.allCases) { field in
@@ -256,8 +307,10 @@ struct StatusBarView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.up.arrow.down")
                         .font(.system(size: 9, weight: .medium))
-                    Text(appState.sortField.displayName)
-                        .font(.system(size: 11, weight: .medium))
+                    if !compact {
+                        Text(appState.sortField.displayName)
+                            .font(.system(size: 11, weight: .medium))
+                    }
                 }
                 .foregroundStyle(.white.opacity(0.85))
                 .padding(.horizontal, 6)
@@ -282,8 +335,9 @@ struct StatusBarView: View {
         }
     }
 
-    private var slotStrip: some View {
-        HStack(spacing: 4) {
+    private func slotStrip(compact: Bool) -> some View {
+        let count = targetCountLabel
+        return HStack(spacing: compact ? 3 : 4) {
             ForEach(AppState.slotRange, id: \.self) { slot in
                 let targetURL = appState.targetSlots[slot]
                 let isActive = appState.activeSlot == slot
@@ -296,19 +350,29 @@ struct StatusBarView: View {
                     }
                 } label: {
                     if isActive {
-                        let folderLabel = targetURL?.lastPathComponent ?? "Unset"
-                        Text("[\(slot): \(folderLabel)]")
-                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .padding(.horizontal, 6)
-                            .frame(height: 18)
-                            .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                        HStack(spacing: 3) {
+                            Text("\(slot)")
+                            if !compact {
+                                Text(targetURL?.lastPathComponent ?? "Unset")
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: 120)
+                            }
+                            if let count {
+                                Text("· \(count.text)")
+                                    .fixedSize()
+                            }
+                        }
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, compact ? 4 : 6)
+                        .frame(height: 18)
+                        .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
                     } else {
                         Text("\(slot)")
                             .font(.system(size: 11, weight: .regular).monospacedDigit())
                             .foregroundStyle(targetURL != nil ? .white.opacity(0.75) : .white.opacity(0.35))
-                            .padding(.horizontal, 5)
+                            .padding(.horizontal, compact ? 4 : 5)
                             .frame(height: 18)
                             .background(
                                 RoundedRectangle(cornerRadius: 4)
@@ -317,6 +381,8 @@ struct StatusBarView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("\(isActive ? "Active Slot" : "Slot") \(slot), \(targetURL?.lastPathComponent ?? "Unset")")
+                .accessibilityValue(isActive ? count?.description ?? "" : "")
                 .contextMenu {
                     Button("Set Target Folder…") {
                         appState.selectSlot(slot)
@@ -332,42 +398,32 @@ struct StatusBarView: View {
                         }
                     }
                 }
-                .help(
-                    targetURL.map {
-                        isActive
-                            ? "Active Slot \(slot): \($0.path) (click to change, right-click for options)"
-                            : "Slot \(slot): \($0.path) (click or press \(slot) to activate)"
-                    } ?? "Slot \(slot): Unset (click or press \(slot) to assign)"
-                )
+                .help(slotHelp(slot, isActive: isActive, folder: targetURL, countDescription: count?.description))
             }
         }
     }
 
-    @ViewBuilder
-    private func exifStrip(_ exif: ExifMetadata) -> some View {
-        let parts = [exif.lensDisplayText, exif.apertureText, exif.dateText].compactMap { $0 }
-        if !parts.isEmpty {
-            HStack(spacing: 6) {
-                Text("·")
-                    .foregroundStyle(.white.opacity(0.32))
-                ForEach(Array(parts.enumerated()), id: \.offset) { idx, part in
-                    if idx > 0 {
-                        Text("·")
-                            .foregroundStyle(.white.opacity(0.32))
-                    }
-                    Text(part)
-                        .lineLimit(1)
-                }
-            }
-            .font(.system(size: 11).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.58))
-            .fixedSize(horizontal: false, vertical: true)
-            .help(exif.tooltipSummary)
+    private var targetCountLabel: (text: String, description: String)? {
+        switch appState.targetPhotoCount {
+        case .loading: return ("…", "Counting photos…")
+        case .ready(let count):
+            let number = count.formatted()
+            return (number, "\(number) \(count == 1 ? "photo" : "photos")")
+        case .unavailable: return ("—", "Target folder is unavailable")
+        case nil: return nil
         }
+    }
+
+    private func slotHelp(_ slot: Int, isActive: Bool, folder: URL?, countDescription: String?) -> String {
+        guard let folder else { return "Slot \(slot): Unset (click or press \(slot) to assign)" }
+        guard isActive else { return "Slot \(slot): \(folder.path) (click or press \(slot) to activate)" }
+        let help = "Active Slot \(slot): \(folder.path) (click to change, right-click for options)"
+        return countDescription.map { "\(help)\n\($0)" } ?? help
     }
 
     private func iconButton(
         systemName: String,
+        width: CGFloat = 22,
         isDisabled: Bool = false,
         help: String,
         action: @escaping () -> Void
@@ -376,7 +432,7 @@ struct StatusBarView: View {
             Image(systemName: systemName)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.white.opacity(isDisabled ? 0.28 : 0.85))
-                .frame(width: 22, height: 18)
+                .frame(width: width, height: 18)
                 .background(Color.white.opacity(isDisabled ? 0.03 : 0.08), in: RoundedRectangle(cornerRadius: 4))
         }
         .buttonStyle(.plain)

@@ -73,6 +73,19 @@ struct MainWindowView: View {
                 Text("Drop a folder here or press ⌘O to open")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(.white.opacity(0.7))
+
+                if let folder = appState.resumeFolderURL {
+                    Button {
+                        appState.resumeLastReview()
+                    } label: {
+                        Text("Resume “\(folder.lastPathComponent)”")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .help(folder.path)
+                    .padding(.horizontal, 24)
+                }
             }
         } else if appState.isEmptyFolder {
             VStack(spacing: 10) {

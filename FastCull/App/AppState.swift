@@ -209,6 +209,12 @@ public final class ExportOptions {
     }
 }
 
+enum TargetPhotoCount: Equatable, Sendable {
+    case loading
+    case ready(Int)
+    case unavailable
+}
+
 @Observable
 @MainActor
 public final class AppState {
@@ -226,6 +232,7 @@ public final class AppState {
 
     public private(set) var targetSlots: [Int: URL] = [:]
     public private(set) var activeSlot: Int = 1
+    private(set) var targetPhotoCount: TargetPhotoCount?
     public private(set) var sortField: SortField = .name
     public private(set) var sortDirection: SortDirection = .ascending
     public private(set) var undoStack: [UndoAction] = []
@@ -245,6 +252,10 @@ public final class AppState {
     private var keyboardMonitor: KeyboardMonitor?
     private var loadTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+    @ObservationIgnored private var targetCountTask: Task<Void, Never>?
+    @ObservationIgnored private var targetCountFolder: URL?
+    @ObservationIgnored private var targetCountNeedsRefresh = false
+    private var reviewPosition: ReviewPosition?
     private var folderSessionID = UUID()
     private var isTerminating = false
 
@@ -253,6 +264,13 @@ public final class AppState {
         static let activeSlot = "FastCull.activeSlot"
         static let sortField = "FastCull.sortField"
         static let sortDirection = "FastCull.sortDirection"
+        static let reviewPosition = "FastCull.reviewPosition"
+    }
+
+    private struct ReviewPosition: Codable, Equatable {
+        let folderURL: URL
+        let imageName: String
+        let index: Int
     }
 
     public var currentImageURL: URL? {
@@ -274,6 +292,8 @@ public final class AppState {
         targetSlots[activeSlot]
     }
 
+    var resumeFolderURL: URL? { reviewPosition?.folderURL }
+
     public var isEmptyFolder: Bool {
         currentFolderURL != nil && images.isEmpty
     }
@@ -293,6 +313,11 @@ public final class AppState {
         self.savePanelPicker = savePanelPicker ?? Self.defaultSavePanelPicker
         loadPersistedSlots()
         loadPersistedSort()
+        if let data = userDefaults.data(forKey: DefaultsKey.reviewPosition),
+           let position = try? JSONDecoder().decode(ReviewPosition.self, from: data), position.folderURL.isFileURL {
+            reviewPosition = position
+        }
+        refreshTargetPhotoCount()
     }
 
     private static func defaultSavePanelPicker(directory: URL, defaultName: String, utType: UTType) -> URL? {
@@ -365,6 +390,22 @@ public final class AppState {
         userDefaults.set(sortDirection.rawValue, forKey: DefaultsKey.sortDirection)
     }
 
+    private func persistReviewPosition() {
+        guard let folderURL = currentFolderURL else { return }
+        guard let imageURL = currentImageURL else {
+            if reviewPosition?.folderURL == folderURL {
+                reviewPosition = nil
+                userDefaults.removeObject(forKey: DefaultsKey.reviewPosition)
+            }
+            return
+        }
+
+        let position = ReviewPosition(folderURL: folderURL, imageName: imageURL.lastPathComponent, index: currentIndex)
+        guard reviewPosition != position, let data = try? JSONEncoder().encode(position) else { return }
+        reviewPosition = position
+        userDefaults.set(data, forKey: DefaultsKey.reviewPosition)
+    }
+
     // MARK: - Folder Opening & Drag-and-Drop
 
     public func openFolderPicker() {
@@ -387,40 +428,37 @@ public final class AppState {
     }
 
     public func openFolder(_ folderURL: URL, selecting targetImageURL: URL? = nil) {
+        openFolder(folderURL, selecting: targetImageURL, fallbackIndex: 0)
+    }
+
+    func resumeLastReview() {
+        guard !isTerminating, currentFolderURL == nil, let position = reviewPosition else { return }
+        openFolder(
+            position.folderURL,
+            selecting: position.folderURL.appendingPathComponent(position.imageName),
+            fallbackIndex: position.index
+        )
+    }
+
+    private func openFolder(_ folderURL: URL, selecting targetImageURL: URL?, fallbackIndex: Int) {
         let standardizedFolder = folderURL.standardizedFileURL
-        let fm = FileManager.default
 
         let contents: [URL]
         do {
-            contents = try fm.contentsOfDirectory(
-                at: standardizedFolder,
-                includingPropertiesForKeys: [
-                    .isDirectoryKey,
-                    .isHiddenKey,
+            contents = try ImageFormat.files(
+                in: standardizedFolder,
+                includingProperties: [
                     .fileSizeKey,
                     .contentModificationDateKey,
                     .creationDateKey
-                ],
-                options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+                ]
             )
         } catch {
             showToast("Failed to open folder: \(error.localizedDescription)", isError: true)
             return
         }
 
-        let filtered = contents.filter { url in
-            let name = url.lastPathComponent
-            if name.hasPrefix(".") {
-                return false
-            }
-            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            if isDir {
-                return false
-            }
-            return ImageFormat.isSupported(url)
-        }
-
-        let sorted = sortedURLs(filtered.map { $0.standardizedFileURL })
+        let sorted = sortedURLs(contents.map { $0.standardizedFileURL })
 
         folderSessionID = UUID()
         undoStack.removeAll()
@@ -434,15 +472,11 @@ public final class AppState {
         currentFolderURL = standardizedFolder
         images = sorted
 
-        if let targetImageURL {
-            let targetStd = targetImageURL.standardizedFileURL
-            if let matchIndex = sorted.firstIndex(where: { $0 == targetStd || $0.path == targetStd.path }) {
-                currentIndex = matchIndex
-            } else {
-                currentIndex = 0
-            }
+        if let target = targetImageURL?.standardizedFileURL,
+           let matchIndex = sorted.firstIndex(where: { $0 == target || $0.path == target.path }) {
+            currentIndex = matchIndex
         } else {
-            currentIndex = 0
+            currentIndex = min(max(fallbackIndex, 0), max(0, sorted.count - 1))
         }
 
         imageLoader.clearCacheSync()
@@ -452,6 +486,7 @@ public final class AppState {
     // MARK: - Image Loading & Preloading
 
     public func loadCurrentImage() {
+        persistReviewPosition()
         loadTask?.cancel()
         loadTask = nil
 
@@ -640,12 +675,14 @@ public final class AppState {
                 await Self.onFileOperationRunLoop {
                     self.isExporting = false
                     self.exportSourceURL = nil
+                    self.refreshTargetPhotoCount(affectedFolders: destinationURL.deletingLastPathComponent())
                     self.showToast("Saved → \(destinationURL.lastPathComponent) (\(result.width) × \(result.height))")
                 }
             } catch {
                 guard let self else { return }
                 await Self.onFileOperationRunLoop {
                     self.isExporting = false
+                    self.refreshTargetPhotoCount(affectedFolders: destinationURL.deletingLastPathComponent())
                     self.showToast("Save failed: \(error.localizedDescription)", isError: true)
                 }
             }
@@ -685,6 +722,7 @@ public final class AppState {
         } else {
             currentIndex = 0
         }
+        persistReviewPosition()
 
         let snapshotURLs = images
         let snapshotIndex = currentIndex
@@ -775,6 +813,7 @@ public final class AppState {
         guard Self.slotRange.contains(slot) else { return }
         activeSlot = slot
         persistSlots()
+        refreshTargetPhotoCount()
         if targetSlots[slot] == nil {
             setTargetFolder(for: slot)
         } else if let url = targetSlots[slot] {
@@ -796,6 +835,7 @@ public final class AppState {
         let standardized = picked.standardizedFileURL
         targetSlots[targetSlot] = standardized
         persistSlots()
+        if targetSlot == activeSlot { refreshTargetPhotoCount() }
         showToast("Target [\(targetSlot)]: \(standardized.lastPathComponent)/")
         return standardized
     }
@@ -804,7 +844,50 @@ public final class AppState {
         guard Self.slotRange.contains(slot) else { return }
         guard targetSlots.removeValue(forKey: slot) != nil else { return }
         persistSlots()
+        if slot == activeSlot { refreshTargetPhotoCount() }
         showToast("Slot \(slot) cleared")
+    }
+
+    func refreshTargetPhotoCount() {
+        guard !isTerminating else { return }
+        let folder = activeTargetURL
+        if targetCountFolder != folder {
+            targetCountTask?.cancel()
+            targetCountTask = nil
+            targetCountNeedsRefresh = false
+            targetCountFolder = folder
+            targetPhotoCount = folder == nil ? nil : .loading
+        }
+        guard let folder else { return }
+        if targetCountTask != nil {
+            targetCountNeedsRefresh = true
+            return
+        }
+
+        targetCountTask = Task { [weak self] in
+            // Batch completions from a rapid sequence of file operations.
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, self != nil else { return }
+            self?.targetCountNeedsRefresh = false
+            let result = await Task.detached(priority: .utility) {
+                if let files = try? ImageFormat.files(in: folder) {
+                    return TargetPhotoCount.ready(files.count)
+                }
+                return .unavailable
+            }.value
+            guard !Task.isCancelled, let self, self.activeTargetURL == folder else { return }
+            self.targetPhotoCount = result
+            self.targetCountTask = nil
+            if self.targetCountNeedsRefresh { self.refreshTargetPhotoCount() }
+        }
+    }
+
+    private func refreshTargetPhotoCount(affectedFolders: URL?...) {
+        guard !isTerminating, let target = activeTargetURL else { return }
+        let folders = affectedFolders.compactMap { $0 }
+        guard folders.contains(where: { $0.path == target.path })
+            || folders.contains(where: { FileOperations.isSameDirectory($0, target) }) else { return }
+        refreshTargetPhotoCount()
     }
 
     // MARK: - Copy, Move, Trash, Undo
@@ -817,6 +900,13 @@ public final class AppState {
         var removesSource: Bool {
             if case .copy = self { return false }
             return true
+        }
+
+        var targetFolder: URL? {
+            switch self {
+            case .copy(let folder), .move(let folder): return folder
+            case .trash: return nil
+            }
         }
 
         var name: String {
@@ -879,6 +969,7 @@ public final class AppState {
         }
 
         guard FileOperations.directoryExists(at: targetURL) else {
+            refreshTargetPhotoCount()
             showToast("Target folder not found: \(targetURL.lastPathComponent)", isError: true)
             return nil
         }
@@ -904,6 +995,10 @@ public final class AppState {
                 }
                 guard let self else { return }
                 await Self.onFileOperationRunLoop {
+                    self.refreshTargetPhotoCount(
+                        affectedFolders: operation.removesSource ? sourceURL.deletingLastPathComponent() : nil,
+                        action?.destinationURL.deletingLastPathComponent()
+                    )
                     guard self.folderSessionID == sessionID else {
                         self.reconcileExternalCompletion(
                             removing: operation.removesSource ? sourceURL : nil,
@@ -917,6 +1012,10 @@ public final class AppState {
             } catch {
                 guard let self else { return }
                 await Self.onFileOperationRunLoop {
+                    self.refreshTargetPhotoCount(
+                        affectedFolders: operation.removesSource ? sourceURL.deletingLastPathComponent() : nil,
+                        operation.targetFolder
+                    )
                     if self.folderSessionID == sessionID {
                         let sourceExists = FileManager.default.fileExists(atPath: sourceURL.path)
                         let restoredURL = operation.removesSource && sourceExists ? sourceURL : nil
@@ -944,6 +1043,10 @@ public final class AppState {
                 try await ops.performUndo(action)
                 await Self.onFileOperationRunLoop {
                     let restoredURL = action.removedSource ? action.sourceURL : nil
+                    self.refreshTargetPhotoCount(
+                        affectedFolders: action.destinationURL.deletingLastPathComponent(),
+                        restoredURL?.deletingLastPathComponent()
+                    )
                     guard self.folderSessionID == sessionID else {
                         self.reconcileExternalCompletion(removing: action.destinationURL, adding: restoredURL)
                         return
@@ -954,6 +1057,10 @@ public final class AppState {
                 }
             } catch {
                 await Self.onFileOperationRunLoop {
+                    self.refreshTargetPhotoCount(
+                        affectedFolders: action.destinationURL.deletingLastPathComponent(),
+                        action.removedSource ? action.sourceURL.deletingLastPathComponent() : nil
+                    )
                     if self.folderSessionID == sessionID,
                        (error as? FileOperationError)?.canRetryUndo == false {
                         self.undoStack.removeLast()
@@ -967,6 +1074,7 @@ public final class AppState {
     func prepareToTerminate(onReady: @escaping @MainActor @Sendable () -> Void) {
         guard !isTerminating else { return }
         isTerminating = true
+        targetCountTask?.cancel()
         fileOperations.enqueue {
             await Self.onFileOperationRunLoop(onReady)
         }
@@ -1061,6 +1169,8 @@ public final class AppState {
         }
         if previous != currentImageURL {
             loadCurrentImage()
+        } else {
+            persistReviewPosition()
         }
     }
 

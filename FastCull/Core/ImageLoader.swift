@@ -20,6 +20,18 @@ public enum ImageFormat {
     public static func isRAW(_ url: URL) -> Bool {
         rawExtensions.contains(url.pathExtension.lowercased())
     }
+
+    static func files(in folder: URL, includingProperties keys: [URLResourceKey] = []) throws -> [URL] {
+        let contents = try FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: [.isDirectoryKey] + keys,
+            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+        )
+        return contents.filter { url in
+            guard !url.lastPathComponent.hasPrefix("."), isSupported(url) else { return false }
+            return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true
+        }
+    }
 }
 
 public struct ExifMetadata: Equatable, Sendable {
@@ -53,17 +65,17 @@ public struct ExifMetadata: Equatable, Sendable {
         if let lensModel, !lensModel.isEmpty {
             return lensModel
         }
-        if let focalLength, focalLength > 0 {
+        if let focalLength, focalLength.isFinite, focalLength > 0 {
             return Self.formatFocalLength(focalLength)
         }
         return nil
     }
 
     public var apertureText: String? {
-        guard let fNumber, fNumber > 0 else { return nil }
+        guard let fNumber, fNumber.isFinite, fNumber > 0 else { return nil }
         let rounded = fNumber.rounded()
         if abs(rounded - fNumber) < 0.05 {
-            return "f/\(Int(rounded))"
+            return String(format: "f/%.0f", rounded)
         }
         return String(format: "f/%.1f", fNumber)
     }
@@ -74,20 +86,23 @@ public struct ExifMetadata: Equatable, Sendable {
     }
 
     public var shutterText: String? {
-        guard let exposureTime, exposureTime > 0 else { return nil }
-        if exposureTime >= 1.0 {
-            let rounded = exposureTime.rounded()
-            if abs(rounded - exposureTime) < 0.05 {
-                return "\(Int(rounded))s"
-            }
-            return String(format: "%.1fs", exposureTime)
+        guard let exposureTime, exposureTime.isFinite, exposureTime > 0 else { return nil }
+        if exposureTime < 1,
+           let denominator = Int(exactly: (1 / exposureTime).rounded()),
+           denominator > 1, abs(exposureTime * Double(denominator) - 1) <= 0.01 {
+            return "1/\(denominator)s"
         }
-        let denominator = max(1, Int((1.0 / exposureTime).rounded()))
-        return "1/\(denominator)s"
+        return String(format: "%.4gs", exposureTime)
+    }
+
+    public var isoText: String? {
+        guard let iso, iso > 0 else { return nil }
+        return "ISO \(iso)"
     }
 
     public var isEmpty: Bool {
-        lensDisplayText == nil && apertureText == nil && dateText == nil
+        lensDisplayText == nil && apertureText == nil && dateTimeOriginal == nil
+            && shutterText == nil && isoText == nil && cameraModel?.isEmpty != false
     }
 
     public var tooltipSummary: String {
@@ -98,7 +113,7 @@ public struct ExifMetadata: Equatable, Sendable {
         if let lensModel, !lensModel.isEmpty {
             lines.append("Lens: \(lensModel)")
         }
-        if let focalLength, focalLength > 0 {
+        if let focalLength, focalLength.isFinite, focalLength > 0 {
             lines.append("Focal Length: \(Self.formatFocalLength(focalLength))")
         }
         if let apertureText {
@@ -151,21 +166,13 @@ public struct ExifMetadata: Equatable, Sendable {
             cameraModel: cameraModel
         )
 
-        if metadata.isEmpty && cameraModel == nil && shutterTextIsNil(exposureTime) && iso == nil {
-            return nil
-        }
-        return metadata
-    }
-
-    private static func shutterTextIsNil(_ exposure: Double?) -> Bool {
-        guard let exposure, exposure > 0 else { return true }
-        return false
+        return metadata.isEmpty ? nil : metadata
     }
 
     private static func formatFocalLength(_ value: Double) -> String {
         let rounded = value.rounded()
         if abs(rounded - value) < 0.05 {
-            return "\(Int(rounded))mm"
+            return String(format: "%.0fmm", rounded)
         }
         return String(format: "%.1fmm", value)
     }
