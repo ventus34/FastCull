@@ -11,7 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        appState.refreshTargetPhotoCount()
+        appState.targets.refreshPhotoCount()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -41,16 +41,16 @@ struct FastCullApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Open Folder…") {
-                    appState.openFolderPicker()
+                    appState.review.openFolderPicker()
                 }
                 .keyboardShortcut("o", modifiers: .command)
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") {
-                    appState.undo()
+                    appState.culling.undo()
                 }
                 .keyboardShortcut("z", modifiers: .command)
-                .disabled(!appState.canUndo)
+                .disabled(!appState.culling.canUndo)
             }
         }
     }

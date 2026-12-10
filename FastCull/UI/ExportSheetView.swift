@@ -1,10 +1,10 @@
 import SwiftUI
 
 struct ExportSheetView: View {
-    let appState: AppState
+    let export: ExportState
 
     private var options: ExportOptions {
-        appState.exportOptions
+        export.options
     }
 
     private var resolvedDimensions: (width: Int, height: Int) {
@@ -57,7 +57,7 @@ struct ExportSheetView: View {
             Text("Save / Convert Image")
                 .font(.system(size: 15, weight: .semibold))
 
-            if let url = appState.exportSourceURL {
+            if let url = export.sourceURL {
                 Text("\(url.lastPathComponent) · \(options.sourceWidth) × \(options.sourceHeight)")
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -292,7 +292,7 @@ struct ExportSheetView: View {
 
     private var footer: some View {
         HStack {
-            if appState.isExporting {
+            if export.isExporting {
                 ProgressView()
                     .controlSize(.small)
                 Text("Exporting…")
@@ -303,17 +303,17 @@ struct ExportSheetView: View {
             Spacer()
 
             Button("Cancel") {
-                appState.cancelExportSheet()
+                export.cancelSheet()
             }
             .keyboardShortcut(.cancelAction)
-            .disabled(appState.isExporting)
+            .disabled(export.isExporting)
 
             Button("Save As…") {
-                appState.performExport()
+                export.performExport()
             }
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
-            .disabled(appState.isExporting)
+            .disabled(export.isExporting)
         }
     }
 }

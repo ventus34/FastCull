@@ -261,22 +261,22 @@ final class ImageExporterTests {
             userDefaults: defaults,
             savePanelPicker: { _, _, _ in destURL }
         )
-        state.openFolder(tempDir)
+        state.review.openFolder(tempDir)
         state.openExportSheet()
-        #expect(state.isShowingExportSheet)
+        #expect(state.export.isShowingSheet)
 
-        state.exportOptions.format = .jpeg
-        state.exportOptions.resizeMode = .percent
-        state.exportOptions.setPercentPreset(50)
-        state.exportOptions.algorithm = .lanczos
-        state.performExport()
+        state.export.options.format = .jpeg
+        state.export.options.resizeMode = .percent
+        state.export.options.setPercentPreset(50)
+        state.export.options.algorithm = .lanczos
+        state.export.performExport()
 
-        for _ in 0..<100 where state.isExporting || state.isShowingExportSheet {
+        for _ in 0..<100 where state.export.isExporting || state.export.isShowingSheet {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
 
-        #expect(!state.isExporting)
-        #expect(!state.isShowingExportSheet)
+        #expect(!state.export.isExporting)
+        #expect(!state.export.isShowingSheet)
         #expect(FileManager.default.fileExists(atPath: destURL.path))
         let decoded = try ImageLoader.decodeImage(at: destURL)
         #expect(decoded.pixelWidth == 50)
@@ -299,23 +299,23 @@ final class ImageExporterTests {
         try writeImage(makeTestCGImage(width: 32, height: 32), to: other, type: UTType.png.identifier as CFString)
 
         let state = AppState(userDefaults: defaults, savePanelPicker: { _, _, _ in destination })
-        state.openFolder(tempDir)
-        for _ in 0..<100 where state.currentLoadedImageURL != source.standardizedFileURL {
+        state.review.openFolder(tempDir)
+        for _ in 0..<100 where state.review.currentLoadedImageURL != source.standardizedFileURL {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        try #require(state.currentLoadedImageURL == source.standardizedFileURL)
+        try #require(state.review.currentLoadedImageURL == source.standardizedFileURL)
 
-        try #require(state.currentLoadedImage?.pixelWidth == 1024)
+        try #require(state.review.currentLoadedImage?.pixelWidth == 1024)
 
         state.openExportSheet()
-        #expect(state.exportOptions.sourceWidth == 1104)
-        #expect(state.exportOptions.sourceHeight == 80)
-        state.exportOptions.format = .png
-        state.exportOptions.resizeMode = mode
-        state.exportOptions.setPercentPreset(50)
-        state.nextImage()
-        #expect(state.exportSourceURL == source.standardizedFileURL)
-        state.performExport()
+        #expect(state.export.options.sourceWidth == 1104)
+        #expect(state.export.options.sourceHeight == 80)
+        state.export.options.format = .png
+        state.export.options.resizeMode = mode
+        state.export.options.setPercentPreset(50)
+        state.review.nextImage()
+        #expect(state.export.sourceURL == source.standardizedFileURL)
+        state.export.performExport()
         await state.fileOperations.waitUntilIdle()
 
         let exported = try ImageLoader.decodeImage(at: destination)

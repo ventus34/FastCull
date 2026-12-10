@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 struct MainWindowView: View {
     let appState: AppState
 
+    private var review: ReviewState { appState.review }
+
     private let canvasBackground = Color(red: 26.0 / 255.0, green: 26.0 / 255.0, blue: 26.0 / 255.0)
 
     var body: some View {
@@ -15,7 +17,7 @@ struct MainWindowView: View {
 
                 mainContent
 
-                if appState.isDropTargeted {
+                if review.isDropTargeted {
                     RoundedRectangle(cornerRadius: 8)
                         .strokeBorder(Color.accentColor.opacity(0.85), lineWidth: 2)
                         .background(Color.accentColor.opacity(0.08))
@@ -24,7 +26,7 @@ struct MainWindowView: View {
                 }
 
                 VStack {
-                    if let toast = appState.toast {
+                    if let toast = appState.toasts.message {
                         toastPill(toast)
                             .padding(.top, 16)
                             .transition(.opacity.combined(with: .move(edge: .top)))
@@ -32,18 +34,23 @@ struct MainWindowView: View {
                     Spacer()
                 }
                 .allowsHitTesting(false)
-                .animation(.easeOut(duration: 0.16), value: appState.toast?.id)
+                .animation(.easeOut(duration: 0.16), value: appState.toasts.message?.id)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            StatusBarView(appState: appState)
+            StatusBarView(
+                review: review,
+                culling: appState.culling,
+                targets: appState.targets,
+                openExportSheet: appState.openExportSheet
+            )
         }
         .background(canvasBackground)
         .onDrop(
             of: [.fileURL],
             isTargeted: Binding(
-                get: { appState.isDropTargeted },
-                set: { appState.isDropTargeted = $0 }
+                get: { review.isDropTargeted },
+                set: { review.isDropTargeted = $0 }
             ),
             perform: handleDrop(providers:)
         )
@@ -55,17 +62,17 @@ struct MainWindowView: View {
         }
         .sheet(
             isPresented: Binding(
-                get: { appState.isShowingExportSheet },
-                set: { if !$0 { appState.cancelExportSheet() } }
+                get: { appState.export.isShowingSheet },
+                set: { if !$0 { appState.export.cancelSheet() } }
             )
         ) {
-            ExportSheetView(appState: appState)
+            ExportSheetView(export: appState.export)
         }
     }
 
     @ViewBuilder
     private var mainContent: some View {
-        if appState.currentFolderURL == nil {
+        if review.currentFolderURL == nil {
             VStack(spacing: 10) {
                 Image(systemName: "photo.on.rectangle.angled")
                     .font(.system(size: 36, weight: .light))
@@ -74,7 +81,7 @@ struct MainWindowView: View {
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(.white.opacity(0.7))
 
-                if let folder = appState.resumeFolderURL {
+                if let folder = review.resumeFolderURL {
                     Button {
                         appState.resumeLastReview()
                     } label: {
@@ -87,7 +94,7 @@ struct MainWindowView: View {
                     .padding(.horizontal, 24)
                 }
             }
-        } else if appState.isEmptyFolder {
+        } else if review.isEmptyFolder {
             VStack(spacing: 10) {
                 Image(systemName: "checkmark.circle")
                     .font(.system(size: 38, weight: .light))
@@ -99,7 +106,7 @@ struct MainWindowView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.45))
             }
-        } else if appState.currentImageFailed {
+        } else if review.currentImageFailed {
             VStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 36, weight: .light))
@@ -107,7 +114,7 @@ struct MainWindowView: View {
                 Text("Unable to load image")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(.white.opacity(0.75))
-                if let name = appState.currentImageURL?.lastPathComponent {
+                if let name = review.currentImageURL?.lastPathComponent {
                     Text(name)
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.45))
@@ -115,11 +122,11 @@ struct MainWindowView: View {
             }
         } else {
             ImageCanvasView(
-                image: appState.currentLoadedImage,
-                imageIdentity: appState.currentLoadedImageURL,
-                isZoomed: appState.isZoomedToActualSize,
+                image: review.currentLoadedImage,
+                imageIdentity: review.currentLoadedImageURL,
+                isZoomed: review.isZoomedToActualSize,
                 onToggleZoom: {
-                    appState.toggleZoom()
+                    review.toggleZoom()
                 }
             )
         }
@@ -163,7 +170,7 @@ struct MainWindowView: View {
 
             guard let url = resolvedURL else { return }
             Task { @MainActor in
-                appState.handleDroppedURL(url)
+                review.handleDroppedURL(url)
             }
         }
         return true

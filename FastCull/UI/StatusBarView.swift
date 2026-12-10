@@ -2,7 +2,10 @@ import AppKit
 import SwiftUI
 
 struct StatusBarView: View {
-    let appState: AppState
+    let review: ReviewState
+    let culling: CullingState
+    let targets: TargetSlotsState
+    let openExportSheet: () -> Void
 
     private static let byteFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
@@ -18,7 +21,7 @@ struct StatusBarView: View {
                 leftInfo(compact: compact)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-                if !appState.images.isEmpty {
+                if !review.images.isEmpty {
                     centerNavigator
                         .fixedSize()
                 }
@@ -58,12 +61,12 @@ struct StatusBarView: View {
                 systemName: "folder",
                 help: "Open Folder (⌘O)"
             ) {
-                appState.openFolderPicker()
+                review.openFolderPicker()
             }
 
-            if let url = appState.currentImageURL {
+            if let url = review.currentImageURL {
                 imageInfo(for: url)
-            } else if let folder = appState.currentFolderURL {
+            } else if let folder = review.currentFolderURL {
                 Text(folder.lastPathComponent)
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.55))
@@ -78,14 +81,14 @@ struct StatusBarView: View {
 
     private func imageInfo(for url: URL) -> some View {
         let filename = url.lastPathComponent
-        let loaded = appState.currentLoadedImageURL == url ? appState.currentLoadedImage : nil
+        let loaded = review.currentPreview
         let exif = loaded?.exif
         let lens = exif?.lensDisplayText
         let aperture = exif?.apertureText
         let shutter = exif?.shutterText
         let iso = exif?.isoText
         let dimensions = loaded.map { "\($0.pixelWidth) × \($0.pixelHeight)" }
-        let size = appState.currentFileSize.flatMap { bytes in
+        let size = review.currentFileSize.flatMap { bytes in
             bytes > 0 ? Self.byteFormatter.string(fromByteCount: bytes) : nil
         }
         let fileDetails = [dimensions, size].compactMap { $0 }
@@ -141,26 +144,26 @@ struct StatusBarView: View {
         HStack(spacing: 4) {
             iconButton(
                 systemName: "chevron.left",
-                isDisabled: appState.currentIndex <= 0,
+                isDisabled: review.currentIndex <= 0,
                 help: "Previous Image (←) · Page Up (-100)"
             ) {
-                appState.previousImage()
+                review.previousImage()
             }
 
-            if appState.isEditingJumpIndex {
+            if review.isEditingJumpIndex {
                 HStack(spacing: 3) {
                     JumpIndexField(
-                        initialNumber: appState.currentIndex + 1,
+                        initialNumber: review.currentIndex + 1,
                         onCommit: { text in
-                            appState.commitJumpIndex(text)
+                            review.commitJumpIndex(text)
                         },
                         onCancel: {
-                            appState.cancelJumpIndexEditing()
+                            review.cancelJumpIndexEditing()
                         }
                     )
                     .frame(width: 52, height: 18)
 
-                    Text("/ \(appState.images.count)")
+                    Text("/ \(review.images.count)")
                         .font(.system(size: 11, weight: .medium).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.75))
                 }
@@ -169,9 +172,9 @@ struct StatusBarView: View {
                 .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
             } else {
                 Button {
-                    appState.beginJumpIndexEditing()
+                    review.beginJumpIndexEditing()
                 } label: {
-                    Text("\(appState.currentIndex + 1) / \(appState.images.count)")
+                    Text("\(review.currentIndex + 1) / \(review.images.count)")
                         .font(.system(size: 11, weight: .medium).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.92))
                         .padding(.horizontal, 7)
@@ -184,10 +187,10 @@ struct StatusBarView: View {
 
             iconButton(
                 systemName: "chevron.right",
-                isDisabled: appState.currentIndex >= appState.images.count - 1,
+                isDisabled: review.currentIndex >= review.images.count - 1,
                 help: "Next Image (→ / Space) · Page Down (+100)"
             ) {
-                appState.nextImage()
+                review.nextImage()
             }
         }
     }
@@ -195,26 +198,26 @@ struct StatusBarView: View {
     // MARK: - Right: Quick Actions + Sort + Target Slots
 
     private func quickActions(compact: Bool) -> some View {
-        let hasImage = appState.currentImageURL != nil
-        let canZoom = appState.currentLoadedImage != nil
-        let canCull = appState.canCullCurrentImage
+        let hasImage = review.currentImageURL != nil
+        let canZoom = review.currentLoadedImage != nil
+        let canCull = culling.canCullCurrentImage
         let iconWidth: CGFloat = compact ? 19 : 22
 
         return HStack(spacing: compact ? 2 : 3) {
             Button {
-                appState.toggleZoom()
+                review.toggleZoom()
             } label: {
                 Text("1:1")
                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
                     .foregroundStyle(
-                        appState.isZoomedToActualSize
+                        review.isZoomedToActualSize
                             ? .black
                             : (canZoom ? .white.opacity(0.85) : .white.opacity(0.3))
                     )
                     .padding(.horizontal, 6)
                     .frame(height: 18)
                     .background(
-                        appState.isZoomedToActualSize ? Color.white.opacity(0.9) : Color.white.opacity(0.08),
+                        review.isZoomedToActualSize ? Color.white.opacity(0.9) : Color.white.opacity(0.08),
                         in: RoundedRectangle(cornerRadius: 4)
                     )
             }
@@ -228,7 +231,7 @@ struct StatusBarView: View {
                 isDisabled: !canCull,
                 help: "Copy to Active Slot (C)"
             ) {
-                appState.copyCurrentImage()
+                culling.copyCurrentImage()
             }
 
             iconButton(
@@ -237,7 +240,7 @@ struct StatusBarView: View {
                 isDisabled: !canCull,
                 help: "Move to Active Slot (M)"
             ) {
-                appState.moveCurrentImage()
+                culling.moveCurrentImage()
             }
 
             iconButton(
@@ -246,16 +249,16 @@ struct StatusBarView: View {
                 isDisabled: !canCull,
                 help: "Move to Trash (D / ⌫)"
             ) {
-                appState.trashCurrentImage()
+                culling.trashCurrentImage()
             }
 
             iconButton(
                 systemName: "arrow.uturn.backward",
                 width: iconWidth,
-                isDisabled: !appState.canUndo,
+                isDisabled: !culling.canUndo,
                 help: undoHelp
             ) {
-                appState.undo()
+                culling.undo()
             }
 
             iconButton(
@@ -264,7 +267,7 @@ struct StatusBarView: View {
                 isDisabled: !hasImage,
                 help: "Save / Convert Image (S)"
             ) {
-                appState.openExportSheet()
+                openExportSheet()
             }
 
             iconButton(
@@ -273,13 +276,13 @@ struct StatusBarView: View {
                 isDisabled: !hasImage,
                 help: "Reveal in Finder"
             ) {
-                appState.revealCurrentInFinder()
+                review.revealCurrentInFinder()
             }
         }
     }
 
     private var undoHelp: String {
-        guard let action = appState.undoStack.last else { return "Undo Last Action (⌘Z)" }
+        guard let action = culling.undoStack.last else { return "Undo Last Action (⌘Z)" }
         let name: String
         switch action {
         case .copied: name = "Copy"
@@ -294,9 +297,9 @@ struct StatusBarView: View {
             Menu {
                 ForEach(SortField.allCases) { field in
                     Button {
-                        appState.setSortField(field)
+                        review.setSortField(field)
                     } label: {
-                        if appState.sortField == field {
+                        if review.sort.field == field {
                             Label(field.displayName, systemImage: "checkmark")
                         } else {
                             Text(field.displayName)
@@ -308,7 +311,7 @@ struct StatusBarView: View {
                     Image(systemName: "arrow.up.arrow.down")
                         .font(.system(size: 9, weight: .medium))
                     if !compact {
-                        Text(appState.sortField.displayName)
+                        Text(review.sort.field.displayName)
                             .font(.system(size: 11, weight: .medium))
                     }
                 }
@@ -319,34 +322,34 @@ struct StatusBarView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("Sort by: \(appState.sortField.displayName)")
+            .help("Sort by: \(review.sort.field.displayName)")
 
             Button {
-                appState.toggleSortDirection()
+                review.toggleSortDirection()
             } label: {
-                Image(systemName: appState.sortDirection == .ascending ? "arrow.up" : "arrow.down")
+                Image(systemName: review.sort.direction == .ascending ? "arrow.up" : "arrow.down")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.82))
                     .frame(width: 20, height: 18)
                     .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
             }
             .buttonStyle(.plain)
-            .help(appState.sortDirection == .ascending ? "Sort Ascending (click to toggle)" : "Sort Descending (click to toggle)")
+            .help(review.sort.direction == .ascending ? "Sort Ascending (click to toggle)" : "Sort Descending (click to toggle)")
         }
     }
 
     private func slotStrip(compact: Bool) -> some View {
         let count = targetCountLabel
         return HStack(spacing: compact ? 3 : 4) {
-            ForEach(AppState.slotRange, id: \.self) { slot in
-                let targetURL = appState.targetSlots[slot]
-                let isActive = appState.activeSlot == slot
+            ForEach(TargetSlotsState.slotRange, id: \.self) { slot in
+                let targetURL = targets.folders[slot]
+                let isActive = targets.activeSlot == slot
 
                 Button {
                     if isActive {
-                        appState.setTargetFolder(for: slot)
+                        targets.setTargetFolder(for: slot)
                     } else {
-                        appState.selectSlot(slot)
+                        targets.selectSlot(slot)
                     }
                 } label: {
                     if isActive {
@@ -385,8 +388,8 @@ struct StatusBarView: View {
                 .accessibilityValue(isActive ? count?.description ?? "" : "")
                 .contextMenu {
                     Button("Set Target Folder…") {
-                        appState.selectSlot(slot)
-                        appState.setTargetFolder(for: slot)
+                        targets.selectSlot(slot)
+                        targets.setTargetFolder(for: slot)
                     }
                     if let targetURL {
                         Button("Reveal Target in Finder") {
@@ -394,7 +397,7 @@ struct StatusBarView: View {
                         }
                         Divider()
                         Button("Clear Slot \(slot)") {
-                            appState.clearSlot(slot)
+                            targets.clearSlot(slot)
                         }
                     }
                 }
@@ -404,7 +407,7 @@ struct StatusBarView: View {
     }
 
     private var targetCountLabel: (text: String, description: String)? {
-        switch appState.targetPhotoCount {
+        switch targets.photoCount {
         case .loading: return ("…", "Counting photos…")
         case .ready(let count):
             let number = count.formatted()
