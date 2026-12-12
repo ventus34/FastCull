@@ -4,6 +4,12 @@
 
 Minimalist, zero-latency photo culling application for macOS 14.0+ (Sonoma / Sequoia), inspired by FastStone Image Viewer's keyboard-driven workflow.
 
+## Screenshots
+
+![FastCull photo review with exposure details in the status bar](docs/screenshots/photo-review.png)
+
+![FastCull Save / Convert Image dialog with format, quality, and resizing options](docs/screenshots/save-convert.png)
+
 ## Features
 
 - **Instant Keyboard Culling**: Single-keystroke Copy (`C`), Move (`M`), and Trash (`D` / `Backspace`) with optimistic UI updates and immediate advance to the next image.
