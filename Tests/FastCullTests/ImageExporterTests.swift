@@ -248,6 +248,80 @@ final class ImageExporterTests {
 
     @Test
     @MainActor
+    func customResizeRelocksToLastEditedAxisAndRejectsOversizedInput() {
+        let suiteName = "FastCullCustomResize-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let options = ExportOptions(userDefaults: defaults)
+        options.configure(forWidth: 4000, height: 3000)
+        options.resizeMode = .custom
+        options.lockAspectRatio = false
+        options.updateCustomWidth("1200")
+        options.updateCustomHeight("1200")
+        options.lockAspectRatio = true
+        #expect(options.resolvedDimensions().width == 1600)
+        #expect(options.resolvedDimensions().height == 1200)
+        #expect(options.validationMessage == nil)
+
+        options.updateCustomHeight(String(Int.max))
+        #expect(options.validationMessage != nil)
+        options.lockAspectRatio = false
+        options.updateCustomWidth("50000")
+        options.updateCustomHeight("50000")
+        #expect(options.validationMessage != nil)
+    }
+
+    @Test
+    func resizeRejectsHugeBuffersBeforeAllocating() {
+        let image = makeTestCGImage(width: 4, height: 4)
+        #expect(throws: ImageExportError.self) {
+            _ = try ImageExporter.resize(image, toWidth: Int.max, height: 1, algorithm: .lanczos)
+        }
+        #expect(throws: ImageExportError.self) {
+            _ = try ImageExporter.resize(image, toWidth: 50_000, height: 50_000, algorithm: .bicubic)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor
+    func exportRefreshesReviewAndCachedPreview(overwrite: Bool) async throws {
+        let suiteName = "FastCullExportReview-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let source = tempDir.appendingPathComponent("a.png")
+        let destination = tempDir.appendingPathComponent("b.png")
+        let type = UTType.png.identifier as CFString
+        try writeImage(makeTestCGImage(width: 100, height: 50), to: source, type: type)
+        if overwrite {
+            try writeImage(makeTestCGImage(width: 200, height: 50), to: destination, type: type)
+        }
+        let state = AppState(userDefaults: defaults, savePanelPicker: { _, _, _ in destination })
+        state.review.openFolder(tempDir)
+        state.openExportSheet()
+        state.export.options.format = .png
+        if overwrite {
+            state.review.nextImage()
+            for _ in 0..<100 where state.review.currentPreview == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(state.review.currentPreview?.pixelWidth == 200)
+        }
+
+        state.export.performExport()
+        await state.fileOperations.waitUntilIdle()
+
+        #expect(state.review.images == [source.standardizedFileURL, destination.standardizedFileURL])
+        if !overwrite { state.review.nextImage() }
+        for _ in 0..<100 where state.review.currentPreview == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(state.review.currentImageURL == destination.standardizedFileURL)
+        #expect(state.review.currentPreview?.pixelWidth == 100)
+        #expect(state.culling.canCullCurrentImage)
+    }
+
+    @Test
+    @MainActor
     func appStatePerformExportWritesConvertedFile() async throws {
         let suiteName = "FastCullExportAppState-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

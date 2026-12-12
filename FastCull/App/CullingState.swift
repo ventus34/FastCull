@@ -13,13 +13,18 @@ final class CullingState {
     private let queue: FileOperationQueue
     private let toasts: ToastState
 
-    private var cullableImageURL: URL? {
-        guard !queue.isTerminating, let url = review.currentImageURL,
-              review.currentLoadedImageURL == url || review.currentImageFailed else { return nil }
-        return url
+    private struct CullableImage: Equatable, Sendable {
+        let url: URL
+        let version: PhotoFileVersion
     }
 
-    var canCullCurrentImage: Bool { cullableImageURL != nil }
+    private var cullableImage: CullableImage? {
+        guard !queue.isTerminating, let url = review.currentImageURL,
+              let version = review.currentFileVersion else { return nil }
+        return CullableImage(url: url, version: version)
+    }
+
+    var canCullCurrentImage: Bool { cullableImage != nil }
     var canUndo: Bool { !queue.isTerminating && !undoStack.isEmpty }
 
     init(review: ReviewState, targets: TargetSlotsState, queue: FileOperationQueue, toasts: ToastState) {
@@ -66,44 +71,42 @@ final class CullingState {
             }
         }
 
-        func perform(on sourceURL: URL, using operations: FileOperations) async throws -> UndoAction? {
+        func perform(on image: CullableImage, using operations: FileOperations) async throws -> UndoAction? {
             switch self {
             case .copy(let folder):
-                return try await operations.copyRecordingUndo(sourceURL: sourceURL, to: folder)
+                return try await operations.copyRecordingUndo(sourceURL: image.url, expectedVersion: image.version, to: folder)
             case .move(let folder):
-                let destination = try await operations.move(sourceURL: sourceURL, to: folder)
-                return .moved(sourceURL: sourceURL, destinationURL: destination)
+                return try await operations.moveRecordingUndo(sourceURL: image.url, expectedVersion: image.version, to: folder)
             case .trash:
-                guard let destination = try await operations.trash(sourceURL: sourceURL) else { return nil }
-                return .trashed(originalURL: sourceURL, trashedURL: destination)
+                return try await operations.trashRecordingUndo(sourceURL: image.url, expectedVersion: image.version)
             }
         }
     }
 
     func copyCurrentImage() {
-        guard let sourceURL = cullableImageURL,
-              let targetURL = validatedTargetFolder(for: sourceURL) else { return }
-        enqueue(.copy(to: targetURL), for: sourceURL)
+        guard let image = cullableImage,
+              let targetURL = validatedTargetFolder(for: image) else { return }
+        enqueue(.copy(to: targetURL), for: image)
     }
 
     func moveCurrentImage() {
-        guard let sourceURL = cullableImageURL,
-              let targetURL = validatedTargetFolder(for: sourceURL) else { return }
-        enqueue(.move(to: targetURL), for: sourceURL)
+        guard let image = cullableImage,
+              let targetURL = validatedTargetFolder(for: image) else { return }
+        enqueue(.move(to: targetURL), for: image)
     }
 
     func trashCurrentImage() {
-        guard let sourceURL = cullableImageURL else { return }
-        enqueue(.trash, for: sourceURL)
+        guard let image = cullableImage else { return }
+        enqueue(.trash, for: image)
     }
 
-    private func validatedTargetFolder(for sourceURL: URL) -> URL? {
+    private func validatedTargetFolder(for image: CullableImage) -> URL? {
         let sessionID = review.folderSessionID
         let targetURL = targets.activeFolderURL ?? targets.setTargetFolder()
         // The folder picker runs a modal event loop, so the selection or quit state may have changed.
-        guard let targetURL, review.folderSessionID == sessionID, cullableImageURL == sourceURL else { return nil }
+        guard let targetURL, review.folderSessionID == sessionID, cullableImage == image else { return nil }
 
-        let sourceDir = sourceURL.deletingLastPathComponent()
+        let sourceDir = image.url.deletingLastPathComponent()
         if FileOperations.isSameDirectory(sourceDir, targetURL) {
             toasts.show("Target folder is the same as source", isError: true)
             return nil
@@ -118,7 +121,8 @@ final class CullingState {
         return targetURL
     }
 
-    private func enqueue(_ operation: CullingOperation, for sourceURL: URL) {
+    private func enqueue(_ operation: CullingOperation, for image: CullableImage) {
+        let sourceURL = image.url
         let sessionID = review.folderSessionID
         if operation.removesSource {
             review.updateImageList(removing: sourceURL)
@@ -130,7 +134,7 @@ final class CullingState {
         let loader = review.imageLoader
         ops.enqueue { [weak self] in
             do {
-                let action = try await operation.perform(on: sourceURL, using: ops)
+                let action = try await operation.perform(on: image, using: ops)
                 if operation.removesSource {
                     await loader.evict(url: sourceURL)
                 }
@@ -147,10 +151,17 @@ final class CullingState {
                         )
                         return
                     }
-                    if let action, action.canUndo { self.pushUndo(action) }
+                    if let action, action.destinationVersion != nil { self.pushUndo(action) }
                     self.toasts.show(operation.successMessage)
                 }
             } catch {
+                let sourceChanged: Bool
+                if case .sourceChanged = error as? FileOperationError {
+                    sourceChanged = true
+                    await loader.evict(url: sourceURL)
+                } else {
+                    sourceChanged = false
+                }
                 guard let self else { return }
                 await FileOperationQueue.onMainRunLoop {
                     self.targets.refreshPhotoCount(
@@ -158,9 +169,13 @@ final class CullingState {
                         operation.targetFolder
                     )
                     if self.review.folderSessionID == sessionID {
-                        let sourceExists = FileManager.default.fileExists(atPath: sourceURL.path)
+                        let sourceExists = PhotoFileVersion(at: sourceURL) != nil
+                        let removedURL = sourceChanged && !sourceExists ? sourceURL : nil
                         let restoredURL = operation.removesSource && sourceExists ? sourceURL : nil
-                        self.review.updateImageList(adding: restoredURL, selecting: sourceURL)
+                        self.review.updateImageList(removing: removedURL, adding: restoredURL, selecting: sourceURL)
+                        if sourceChanged && self.review.currentImageURL == sourceURL {
+                            self.review.reloadCurrentPreview()
+                        }
                     }
                     self.toasts.show("\(operation.name) failed for \(sourceURL.lastPathComponent): \(error.localizedDescription)", isError: true)
                 }

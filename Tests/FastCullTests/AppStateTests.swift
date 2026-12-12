@@ -523,6 +523,13 @@ final class AppStateTests {
         state.review.jumpToLast()
         #expect(state.review.currentIndex == 249)
 
+        state.review.jumpBy(Int.min)
+        #expect(state.review.currentIndex == 0)
+
+        state.review.nextImage()
+        state.review.jumpBy(Int.max)
+        #expect(state.review.currentIndex == 249)
+
         state.review.jumpToFirst()
         #expect(state.review.currentIndex == 0)
     }
@@ -549,6 +556,10 @@ final class AppStateTests {
 
         state.review.commitJumpIndex("9999")
         #expect(state.review.currentIndex == 49)
+
+        state.review.commitJumpIndex(String(Int.min))
+        #expect(state.review.currentIndex == 0)
+        state.review.jumpToLast()
 
         // Invalid input leaves index unchanged
         state.review.commitJumpIndex("abc")
@@ -605,7 +616,14 @@ final class AppStateTests {
         let first = try writeDummyPNG(named: "a.png", in: sourceDir)
         let second = try writeDummyPNG(named: "b.png", in: sourceDir)
         let third = try writeDummyPNG(named: "c.png", in: sourceDir)
-        let state = AppState(userDefaults: userDefaults) { _, _ in self.targetDir }
+        let trash = tempDir.appendingPathComponent("Trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: false)
+        let operations = FileOperations { source in
+            let destination = trash.appendingPathComponent(source.lastPathComponent)
+            try FileManager.default.moveItem(at: source, to: destination)
+            return destination
+        }
+        let state = AppState(fileOperations: operations, userDefaults: userDefaults) { _, _ in self.targetDir }
         try await openFolderWithCachedPreviews(state)
         state.targets.setTargetFolder(for: 1)
         try await expectTargetCount(.ready(0), in: state.targets)
@@ -637,6 +655,48 @@ final class AppStateTests {
         await state.fileOperations.waitUntilIdle()
         try await expectTargetCount(.ready(0), in: state.targets)
         #expect(state.review.currentImageURL == first.standardizedFileURL)
+    }
+
+    @Test
+    func assigningTargetSlotOpensPickerOnce() {
+        var pickerCalls = 0
+        let state = AppState(userDefaults: userDefaults) { _, _ in
+            pickerCalls += 1
+            return self.targetDir
+        }
+
+        state.targets.selectSlot(2, assignFolder: true)
+        #expect(pickerCalls == 1)
+        #expect(state.targets.activeFolderURL == targetDir.standardizedFileURL)
+        state.targets.selectSlot(2, assignFolder: true)
+        #expect(pickerCalls == 2)
+    }
+
+    @Test(arguments: [false, true])
+    func queuedMoveRejectsReplacedSource(replaceWithDirectory: Bool) async throws {
+        let source = try writeDummyPNG(named: "a.png", in: sourceDir)
+        let state = AppState(userDefaults: userDefaults) { _, _ in self.targetDir }
+        try await openFolderWithCachedPreviews(state)
+        state.targets.setTargetFolder(for: 1)
+
+        let gate = pauseFileOperations(state.fileOperations)
+        defer { gate.finish() }
+        state.culling.moveCurrentImage()
+        try FileManager.default.moveItem(at: source, to: sourceDir.appendingPathComponent("renamed.png"))
+        if replaceWithDirectory {
+            try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
+            try Data("keep".utf8).write(to: source.appendingPathComponent("notes.txt"))
+        } else {
+            try writeDummyPNG(named: "a.png", in: sourceDir)
+        }
+        gate.finish()
+        await state.fileOperations.waitUntilIdle()
+
+        #expect(FileManager.default.fileExists(atPath: source.path))
+        #expect(!FileManager.default.fileExists(atPath: targetDir.appendingPathComponent("a.png").path))
+        #expect(state.review.images == (replaceWithDirectory ? [] : [source.standardizedFileURL]))
+        #expect(state.toasts.message?.isError == true)
+        #expect(state.culling.undoStack.isEmpty)
     }
 
     @Test
@@ -830,7 +890,7 @@ final class AppStateTests {
     private func openFolderWithCachedPreviews(_ state: AppState) async throws {
         state.review.openFolder(sourceDir)
         for url in state.review.images {
-            await state.review.imageLoader.cache.insert(try ImageLoader.decodeImage(at: url), for: url)
+            state.review.imageLoader.cache.insert(try ImageLoader.decodeImage(at: url), for: url)
         }
         state.review.loadCurrentImage()
         try #require(state.culling.canCullCurrentImage)

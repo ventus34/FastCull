@@ -209,19 +209,26 @@ public struct LoadedImage: @unchecked Sendable {
     public let pixelHeight: Int
     public let fileSize: Int64
     public let exif: ExifMetadata?
+    let fileVersion: PhotoFileVersion?
 
     public init(cgImage: CGImage, fileSize: Int64, exif: ExifMetadata? = nil) {
+        self.init(cgImage: cgImage, fileSize: fileSize, exif: exif, fileVersion: nil)
+    }
+
+    init(cgImage: CGImage, fileSize: Int64, exif: ExifMetadata?, fileVersion: PhotoFileVersion?) {
         self.cgImage = cgImage
         self.pixelWidth = cgImage.width
         self.pixelHeight = cgImage.height
         self.fileSize = fileSize
         self.exif = exif
+        self.fileVersion = fileVersion
     }
 }
 
 public enum ImageLoadError: Error, Sendable {
     case failedToCreateSource
     case failedToDecode
+    case fileChanged
 }
 
 private final class CachedImageBox: NSObject {
@@ -232,61 +239,37 @@ private final class CachedImageBox: NSObject {
     }
 }
 
-private final class ThreadSafeImageNSCache: @unchecked Sendable {
-    let cache = NSCache<NSURL, CachedImageBox>()
-
-    init(totalCostLimit: Int) {
-        cache.totalCostLimit = totalCostLimit
-    }
-
-    func get(_ url: URL) -> LoadedImage? {
-        cache.object(forKey: url as NSURL)?.image
-    }
-
-    func set(_ image: LoadedImage, for url: URL) {
-        let cost = max(1, image.pixelWidth * image.pixelHeight * 4)
-        cache.setObject(CachedImageBox(image), forKey: url as NSURL, cost: cost)
-    }
-
-    func remove(_ url: URL) {
-        cache.removeObject(forKey: url as NSURL)
-    }
-
-    func removeAll() {
-        cache.removeAllObjects()
-    }
-}
-
-public actor ImageCache {
-    private let storage: ThreadSafeImageNSCache
+public final class ImageCache: @unchecked Sendable {
+    // NSCache synchronizes access, including lookups from the main actor during navigation.
+    private let storage = NSCache<NSURL, CachedImageBox>()
 
     public init(memoryLimitBytes: Int = 512 * 1024 * 1024) {
-        self.storage = ThreadSafeImageNSCache(totalCostLimit: memoryLimitBytes)
+        storage.totalCostLimit = memoryLimitBytes
     }
 
-    public nonisolated func cachedImage(for url: URL) -> LoadedImage? {
-        storage.get(url.standardizedFileURL)
+    public func cachedImage(for url: URL) -> LoadedImage? {
+        let key = url.standardizedFileURL
+        guard let image = storage.object(forKey: key as NSURL)?.image, let version = image.fileVersion,
+              version == PhotoFileVersion(at: key) else { return nil }
+        return image
     }
 
     public func insert(_ image: LoadedImage, for url: URL) {
-        storage.set(image, for: url.standardizedFileURL)
+        let cost = max(1, image.pixelWidth * image.pixelHeight * 4)
+        storage.setObject(CachedImageBox(image), forKey: url.standardizedFileURL as NSURL, cost: cost)
     }
 
     public func remove(for url: URL) {
-        storage.remove(url.standardizedFileURL)
-    }
-
-    public nonisolated func removeAllSync() {
-        storage.removeAll()
+        storage.removeObject(forKey: url.standardizedFileURL as NSURL)
     }
 
     public func removeAll() {
-        storage.removeAll()
+        storage.removeAllObjects()
     }
 }
 
 public actor ImageLoader {
-    public let cache: ImageCache
+    public nonisolated let cache: ImageCache
     private var inFlightTasks: [URL: Task<LoadedImage, Error>] = [:]
 
     public init(cache: ImageCache = ImageCache()) {
@@ -298,7 +281,7 @@ public actor ImageLoader {
     }
 
     public nonisolated func clearCacheSync() {
-        cache.removeAllSync()
+        cache.removeAll()
     }
 
     public func loadImage(at url: URL) async throws -> LoadedImage {
@@ -307,86 +290,61 @@ public actor ImageLoader {
             return cached
         }
 
-        if let existingTask = inFlightTasks[key] {
-            return try await existingTask.value
-        }
+        let task = inFlightTasks[key] ?? startDecode(at: key)
+        let result = await task.result
+        return try completeDecode(task, at: key, result: result)
+    }
 
+    private func startDecode(at url: URL) -> Task<LoadedImage, Error> {
         let task = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
-            let image = try Self.decodeImage(at: key)
+            let image = try Self.decodeImage(at: url)
             try Task.checkCancellation()
             return image
         }
-        inFlightTasks[key] = task
-
-        do {
-            let loaded = try await task.value
-            inFlightTasks.removeValue(forKey: key)
-            await cache.insert(loaded, for: key)
-            return loaded
-        } catch {
-            inFlightTasks.removeValue(forKey: key)
-            throw error
-        }
+        inFlightTasks[url] = task
+        return task
     }
 
-    public func updatePreloadWindow(urls: [URL], currentIndex: Int) async {
-        guard !urls.isEmpty, urls.indices.contains(currentIndex) else {
+    public func updatePreloadWindow(urls: [URL], currentIndex: Int) {
+        guard urls.indices.contains(currentIndex) else {
             cancelAllInFlight()
             return
         }
 
-        let candidateIndices = [
-            currentIndex,
-            currentIndex + 1,
-            currentIndex + 2,
-            currentIndex + 3,
-            currentIndex - 1
-        ].filter { urls.indices.contains($0) }
-        let windowURLs = candidateIndices.map { urls[$0].standardizedFileURL }
-        let windowSet = Set(windowURLs)
+        let neighbors = [1, 2, 3, -1].map { currentIndex + $0 }
+            .filter { urls.indices.contains($0) }
+            .map { urls[$0].standardizedFileURL }
+        let window = Set(neighbors + [urls[currentIndex].standardizedFileURL])
 
-        for (url, task) in inFlightTasks where !windowSet.contains(url) {
+        for (url, task) in inFlightTasks where !window.contains(url) {
             task.cancel()
             inFlightTasks.removeValue(forKey: url)
         }
 
-        let preloadOffsets = [currentIndex + 1, currentIndex + 2, currentIndex + 3, currentIndex - 1]
-            .filter { urls.indices.contains($0) }
-
-        for index in preloadOffsets {
-            let url = urls[index].standardizedFileURL
+        for url in neighbors {
             if cache.cachedImage(for: url) != nil || inFlightTasks[url] != nil {
                 continue
             }
 
-            let cache = self.cache
-            let task = Task.detached(priority: .userInitiated) { () -> LoadedImage in
-                try Task.checkCancellation()
-                let decoded = try Self.decodeImage(at: url)
-                try Task.checkCancellation()
-                await cache.insert(decoded, for: url)
-                return decoded
-            }
-            inFlightTasks[url] = task
-
+            let task = startDecode(at: url)
             Task { [weak self] in
-                _ = try? await task.value
-                await self?.clearTaskIfMatches(url: url, task: task)
+                let result = await task.result
+                _ = try? await self?.completeDecode(task, at: url, result: result)
             }
         }
     }
 
-    public func evict(url: URL) async {
+    public func evict(url: URL) {
         let key = url.standardizedFileURL
         inFlightTasks[key]?.cancel()
         inFlightTasks.removeValue(forKey: key)
-        await cache.remove(for: key)
+        cache.remove(for: key)
     }
 
-    public func cancelAllAndClearCache() async {
+    public func cancelAllAndClearCache() {
         cancelAllInFlight()
-        await cache.removeAll()
+        cache.removeAll()
     }
 
     private func cancelAllInFlight() {
@@ -396,10 +354,23 @@ public actor ImageLoader {
         inFlightTasks.removeAll()
     }
 
-    private func clearTaskIfMatches(url: URL, task: Task<LoadedImage, Error>) {
-        if let current = inFlightTasks[url], current == task {
+    private func completeDecode(
+        _ task: Task<LoadedImage, Error>,
+        at url: URL,
+        result: Result<LoadedImage, Error>
+    ) throws -> LoadedImage {
+        // A waiter may finish after eviction or after another waiter has cached the result.
+        let isCurrentTask = inFlightTasks[url] == task
+        if isCurrentTask {
             inFlightTasks.removeValue(forKey: url)
         }
+        guard !task.isCancelled else { throw CancellationError() }
+        let image = try result.get()
+        if let version = image.fileVersion {
+            guard version == PhotoFileVersion(at: url) else { throw ImageLoadError.fileChanged }
+            if isCurrentTask { cache.insert(image, for: url) }
+        }
+        return image
     }
 
     public static func decodeImage(at url: URL) throws -> LoadedImage {
@@ -438,6 +409,7 @@ public actor ImageLoader {
     }
 
     private static func decodeImage(at url: URL, allowRAWPreview: Bool) throws -> LoadedImage {
+        let version = PhotoFileVersion(at: url)
         let fileSize = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
 
         let sourceOptions: [CFString: Any] = [
@@ -466,7 +438,7 @@ public actor ImageLoader {
                     || preview.height >= 1024
                     || (origWidth > 0 && preview.width >= origWidth)
                 if largeEnough {
-                    return LoadedImage(cgImage: preview, fileSize: fileSize, exif: exif)
+                    return try loadedImage(preview)
                 }
             }
         }
@@ -483,7 +455,14 @@ public actor ImageLoader {
         }
 
         let orientedImage = orientation == .up ? cgImage : orientCGImage(cgImage, orientation: orientation)
-        return LoadedImage(cgImage: orientedImage, fileSize: fileSize, exif: exif)
+        return try loadedImage(orientedImage)
+
+        func loadedImage(_ image: CGImage) throws -> LoadedImage {
+            if let version, version != PhotoFileVersion(at: url) {
+                throw ImageLoadError.fileChanged
+            }
+            return LoadedImage(cgImage: image, fileSize: fileSize, exif: exif, fileVersion: version)
+        }
     }
 
     static func orientCGImage(_ cgImage: CGImage, orientation: CGImagePropertyOrientation) -> CGImage {

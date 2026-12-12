@@ -246,7 +246,11 @@ struct ExportSheetView: View {
             }
 
             HStack {
-                if options.isResizing {
+                if let message = options.validationMessage {
+                    Text(message)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                } else if options.isResizing {
                     Text("Output: \(options.sourceWidth) × \(options.sourceHeight) → \(resolvedDimensions.width) × \(resolvedDimensions.height) px")
                         .font(.system(size: 11, weight: .medium).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.85))
@@ -313,7 +317,7 @@ struct ExportSheetView: View {
             }
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
-            .disabled(export.isExporting)
+            .disabled(export.isExporting || options.validationMessage != nil)
         }
     }
 }

@@ -39,6 +39,7 @@ final class AppState {
         self.export = ExportState(
             userDefaults: userDefaults,
             queue: queue,
+            review: review,
             targets: targets,
             toasts: toasts,
             savePanelPicker: savePanelPicker

@@ -13,6 +13,7 @@ final class ExportState {
     let options: ExportOptions
 
     private let queue: FileOperationQueue
+    private let review: ReviewState
     private let targets: TargetSlotsState
     private let toasts: ToastState
     private let savePanelPicker: SavePanelPicker
@@ -22,12 +23,14 @@ final class ExportState {
     init(
         userDefaults: UserDefaults,
         queue: FileOperationQueue,
+        review: ReviewState,
         targets: TargetSlotsState,
         toasts: ToastState,
         savePanelPicker: SavePanelPicker?
     ) {
         self.options = ExportOptions(userDefaults: userDefaults)
         self.queue = queue
+        self.review = review
         self.targets = targets
         self.toasts = toasts
         self.savePanelPicker = savePanelPicker ?? Self.defaultSavePanelPicker
@@ -58,7 +61,8 @@ final class ExportState {
     }
 
     func performExport() {
-        guard !queue.isTerminating, let sourceURL = sourceURL, !isExporting else { return }
+        guard !queue.isTerminating, let sourceURL = sourceURL, !isExporting,
+              options.validationMessage == nil else { return }
 
         let format = options.format
         let stem = sourceURL.deletingPathExtension().lastPathComponent
@@ -72,7 +76,8 @@ final class ExportState {
 
         let directory = sourceURL.deletingLastPathComponent()
         guard let destinationURL = savePanelPicker(directory, defaultName, format.utType),
-              !queue.isTerminating, !isExporting, self.sourceURL == sourceURL else { return }
+              !queue.isTerminating, !isExporting, self.sourceURL == sourceURL,
+              options.validationMessage == nil else { return }
 
         let request = ExportRequest(
             sourceURL: sourceURL,
@@ -85,14 +90,17 @@ final class ExportState {
         )
 
         isExporting = true
+        let loader = review.imageLoader
         queue.operations.enqueue { [weak self] in
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
                     try ImageExporter.export(request)
                 }.value
+                await loader.evict(url: destinationURL)
 
                 guard let self else { return }
                 await FileOperationQueue.onMainRunLoop {
+                    self.review.refreshAfterExport(to: destinationURL)
                     self.isExporting = false
                     self.sourceURL = nil
                     self.targets.refreshPhotoCount(affectedFolders: destinationURL.deletingLastPathComponent())

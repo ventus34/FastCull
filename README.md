@@ -13,7 +13,7 @@ Minimalist, zero-latency photo culling application for macOS 14.0+ (Sonoma / Seq
 - **Resume the last review** from the start screen. FastCull remembers the last folder and photo between launches. If the photo is gone, it returns to the saved position in the sorted list or the last available photo.
 - **Check exposure at a glance** with the lens, aperture, shutter speed, and ISO on the status bar. Hover over the filename for the full available EXIF details, dimensions, and file size.
 - **Switch between five persistent target slots** with `1`–`5`. The active slot shows the number of supported image files directly in its folder, including RAW and JPEG files counted separately. The count refreshes when the target changes, after file operations that affect it, and when FastCull becomes active.
-- **Undo file operations** with `Cmd+Z`. File operations run in order, keep both files on a name collision, and retain up to 50 undo actions. Hover over the Undo button to see which action and file it will affect.
+- **Undo file operations** with `Cmd+Z`. File operations run in order, keep both files on a name collision, and retain up to 50 undo actions. Undo Copy sends the copy to the Trash if both the original and the copy are unchanged. Hover over the Undo button to see which action and file it will affect.
 - **1:1 Pixel Zoom & Pan**: Toggle Fit-to-Window ↔ 100% with `Z` or double-click, with smooth click-and-drag panning.
 
 ## Keyboard Shortcuts

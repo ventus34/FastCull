@@ -9,7 +9,12 @@ public final class ExportOptions {
     public var resizeMode: ExportResizeMode = .original { didSet { persist() } }
     public var maxEdge: Int = 2048 { didSet { persist() } }
     public var percent: Int = 50 { didSet { persist() } }
-    public var lockAspectRatio: Bool = true { didSet { persist() } }
+    public var lockAspectRatio: Bool = true {
+        didSet {
+            if lockAspectRatio && !oldValue { syncCustomDimensions() }
+            persist()
+        }
+    }
     public var algorithm: DownsamplingAlgorithm = .lanczos { didSet { persist() } }
     public var preserveMetadata: Bool = true { didSet { persist() } }
 
@@ -22,6 +27,11 @@ public final class ExportOptions {
 
     private let userDefaults: UserDefaults
     private var isLoadingDefaults = false
+    @ObservationIgnored private var lastEditedCustomAxis: CustomAxis = .width
+
+    private enum CustomAxis {
+        case width, height
+    }
 
     private enum DefaultsKey {
         static let format = "FastCull.export.format"
@@ -93,6 +103,7 @@ public final class ExportOptions {
         sourceHeight = max(1, height)
         customWidthText = String(sourceWidth)
         customHeightText = String(sourceHeight)
+        lastEditedCustomAxis = .width
     }
 
     public func setMaxEdgePreset(_ value: Int) {
@@ -123,22 +134,31 @@ public final class ExportOptions {
 
     public func updateCustomWidth(_ text: String) {
         customWidthText = text
-        guard lockAspectRatio,
-              let w = Int(text.trimmingCharacters(in: .whitespaces)),
-              w > 0,
-              sourceWidth > 0 else { return }
-        let syncedHeight = max(1, Int((Double(w) * Double(sourceHeight) / Double(sourceWidth)).rounded()))
-        customHeightText = String(syncedHeight)
+        lastEditedCustomAxis = .width
+        if lockAspectRatio { syncCustomDimensions() }
     }
 
     public func updateCustomHeight(_ text: String) {
         customHeightText = text
-        guard lockAspectRatio,
-              let h = Int(text.trimmingCharacters(in: .whitespaces)),
-              h > 0,
-              sourceHeight > 0 else { return }
-        let syncedWidth = max(1, Int((Double(h) * Double(sourceWidth) / Double(sourceHeight)).rounded()))
-        customWidthText = String(syncedWidth)
+        lastEditedCustomAxis = .height
+        if lockAspectRatio { syncCustomDimensions() }
+    }
+
+    private func syncCustomDimensions() {
+        switch lastEditedCustomAxis {
+        case .width:
+            customHeightText = scaledDimension(customWidthText, from: sourceWidth, to: sourceHeight)
+        case .height:
+            customWidthText = scaledDimension(customHeightText, from: sourceHeight, to: sourceWidth)
+        }
+    }
+
+    private func scaledDimension(_ text: String, from source: Int, to target: Int) -> String {
+        guard let input = Int(text.trimmingCharacters(in: .whitespaces)),
+              (1...ImageExporter.maxOutputEdge).contains(input) else { return "" }
+        let scaled = (Double(input) * Double(target) / Double(source)).rounded()
+        guard let value = Int(exactly: scaled) else { return "" }
+        return String(max(1, value))
     }
 
     var exportSize: ExportSize {
@@ -150,8 +170,8 @@ public final class ExportOptions {
         case .percent:
             return .percent(percent)
         case .custom:
-            let w = max(1, Int(customWidthText.trimmingCharacters(in: .whitespaces)) ?? sourceWidth)
-            let h = max(1, Int(customHeightText.trimmingCharacters(in: .whitespaces)) ?? sourceHeight)
+            let w = Int(customWidthText.trimmingCharacters(in: .whitespaces)) ?? 0
+            let h = Int(customHeightText.trimmingCharacters(in: .whitespaces)) ?? 0
             return .custom(width: w, height: h)
         }
     }
@@ -163,5 +183,16 @@ public final class ExportOptions {
     public var isResizing: Bool {
         let resolved = resolvedDimensions()
         return resolved.width != sourceWidth || resolved.height != sourceHeight
+    }
+
+    var validationMessage: String? {
+        let size = resolvedDimensions()
+        do {
+            try ImageExporter.validateSize(sourceWidth: sourceWidth, sourceHeight: sourceHeight,
+                                           width: size.width, height: size.height, algorithm: algorithm)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
     }
 }

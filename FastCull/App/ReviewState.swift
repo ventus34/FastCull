@@ -8,10 +8,7 @@ final class ReviewState {
     private(set) var currentFolderURL: URL?
     private(set) var images: [URL] = []
     private(set) var currentIndex = 0
-    private(set) var currentLoadedImage: LoadedImage?
-    private(set) var currentLoadedImageURL: URL?
-    private(set) var currentImageFailed = false
-    private(set) var currentFileSize: Int64?
+    private var previewState: PreviewState = .empty
     private(set) var isZoomedToActualSize = false
     private(set) var isEditingJumpIndex = false
     var isDropTargeted = false
@@ -38,13 +35,55 @@ final class ReviewState {
         let index: Int
     }
 
+    private struct DisplayedPreview {
+        let url: URL
+        let image: LoadedImage
+    }
+
+    private enum PreviewState {
+        case empty
+        case loading(previous: DisplayedPreview?, fileSize: Int64)
+        case loaded(DisplayedPreview)
+        case failed(fileSize: Int64, version: PhotoFileVersion?)
+
+        var displayed: DisplayedPreview? {
+            switch self {
+            case .loading(let previous, _): return previous
+            case .loaded(let preview): return preview
+            case .empty, .failed: return nil
+            }
+        }
+    }
+
     var currentImageURL: URL? {
         guard images.indices.contains(currentIndex) else { return nil }
         return images[currentIndex]
     }
 
+    var currentLoadedImage: LoadedImage? { previewState.displayed?.image }
+    var currentLoadedImageURL: URL? { previewState.displayed?.url }
+
     var currentPreview: LoadedImage? {
-        currentLoadedImageURL == currentImageURL ? currentLoadedImage : nil
+        guard let displayed = previewState.displayed, displayed.url == currentImageURL else { return nil }
+        return displayed.image
+    }
+
+    var currentImageFailed: Bool {
+        if case .failed = previewState { return true }
+        return false
+    }
+
+    var currentFileVersion: PhotoFileVersion? {
+        if case .failed(_, let version) = previewState { return version }
+        return currentPreview?.fileVersion
+    }
+
+    var currentFileSize: Int64? {
+        switch previewState {
+        case .empty: return nil
+        case .loading(_, let size), .failed(let size, _): return size
+        case .loaded(let preview): return preview.image.fileSize
+        }
     }
 
     var resumeFolderURL: URL? { reviewPosition?.folderURL }
@@ -155,13 +194,8 @@ final class ReviewState {
 
         folderSessionID = UUID()
         onFolderSessionChanged?()
-        loadTask?.cancel()
-        loadTask = nil
-
         isEditingJumpIndex = false
-        currentLoadedImage = nil
-        currentLoadedImageURL = nil
-        currentImageFailed = false
+        previewState = .empty
         currentFolderURL = standardizedFolder
         images = sorted
 
@@ -169,7 +203,7 @@ final class ReviewState {
            let matchIndex = sorted.firstIndex(where: { $0 == target || $0.path == target.path }) {
             currentIndex = matchIndex
         } else {
-            currentIndex = min(max(fallbackIndex, 0), max(0, sorted.count - 1))
+            currentIndex = clampedIndex(fallbackIndex)
         }
 
         imageLoader.clearCacheSync()
@@ -182,36 +216,28 @@ final class ReviewState {
         persistReviewPosition()
         loadTask?.cancel()
         loadTask = nil
-
         guard let url = currentImageURL else {
             isEditingJumpIndex = false
             isZoomedToActualSize = false
-            currentLoadedImage = nil
-            currentLoadedImageURL = nil
-            currentImageFailed = false
-            currentFileSize = nil
+            previewState = .empty
             return
         }
-
-        let fileSize = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-        currentFileSize = fileSize
 
         let snapshotURLs = images
         let snapshotIndex = currentIndex
         let loader = imageLoader
 
         if let cached = loader.cachedImage(for: url) {
-            isZoomedToActualSize = false
-            currentLoadedImage = cached
-            currentLoadedImageURL = url
-            currentImageFailed = false
+            showPreview(cached, at: url)
             Task {
                 await loader.updatePreloadWindow(urls: snapshotURLs, currentIndex: snapshotIndex)
             }
             return
         }
 
-        currentImageFailed = false
+        let fileSize = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        previewState = .loading(previous: previewState.displayed, fileSize: fileSize)
+        let versionBeforeLoad = PhotoFileVersion(at: url)
 
         loadTask = Task { [weak self] in
             async let preloadTask: Void = loader.updatePreloadWindow(urls: snapshotURLs, currentIndex: snapshotIndex)
@@ -219,39 +245,31 @@ final class ReviewState {
                 let loaded = try await loader.loadImage(at: url)
                 _ = await preloadTask
                 guard !Task.isCancelled, let self, self.currentImageURL == url else { return }
-                self.isZoomedToActualSize = false
-                self.currentLoadedImage = loaded
-                self.currentLoadedImageURL = url
-                self.currentImageFailed = false
-                self.currentFileSize = loaded.fileSize
+                self.showPreview(loaded, at: url)
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled, let self, self.currentImageURL == url else { return }
+                let version = versionBeforeLoad == PhotoFileVersion(at: url) ? versionBeforeLoad : nil
                 self.isZoomedToActualSize = false
-                self.currentLoadedImage = nil
-                self.currentLoadedImageURL = nil
-                self.currentImageFailed = true
+                self.previewState = .failed(fileSize: fileSize, version: version)
             }
         }
+    }
+
+    private func showPreview(_ image: LoadedImage, at url: URL) {
+        isZoomedToActualSize = false
+        previewState = .loaded(DisplayedPreview(url: url, image: image))
     }
 
     // MARK: - Navigation & Zoom
 
     func nextImage() {
-        guard !images.isEmpty else { return }
-        let next = min(currentIndex + 1, images.count - 1)
-        guard next != currentIndex else { return }
-        currentIndex = next
-        loadCurrentImage()
+        jumpBy(1)
     }
 
     func previousImage() {
-        guard !images.isEmpty else { return }
-        let prev = max(currentIndex - 1, 0)
-        guard prev != currentIndex else { return }
-        currentIndex = prev
-        loadCurrentImage()
+        jumpBy(-1)
     }
 
     func toggleZoom() {
@@ -260,19 +278,23 @@ final class ReviewState {
     }
 
     func jumpBy(_ delta: Int) {
-        guard !images.isEmpty else { return }
-        let target = min(max(currentIndex + delta, 0), images.count - 1)
+        let remaining = images.count - currentIndex
+        selectImage(at: currentIndex + min(delta, remaining))
+    }
+
+    func jumpToImage(number: Int) {
+        selectImage(at: max(1, number) - 1)
+    }
+
+    private func selectImage(at index: Int) {
+        let target = clampedIndex(index)
         guard target != currentIndex else { return }
         currentIndex = target
         loadCurrentImage()
     }
 
-    func jumpToImage(number: Int) {
-        guard !images.isEmpty else { return }
-        let clamped = min(max(number - 1, 0), images.count - 1)
-        guard clamped != currentIndex else { return }
-        currentIndex = clamped
-        loadCurrentImage()
+    private func clampedIndex(_ index: Int) -> Int {
+        min(max(index, 0), max(0, images.count - 1))
     }
 
     func jumpToFirst() {
@@ -362,6 +384,39 @@ final class ReviewState {
         return folder.appendingPathComponent(file.lastPathComponent).standardizedFileURL
     }
 
+    func refreshAfterExport(to destination: URL) {
+        guard let visible = visibleURL(for: destination),
+              !visible.lastPathComponent.hasPrefix("."), ImageFormat.isSupported(visible),
+              let version = PhotoFileVersion(at: visible) else { return }
+
+        let selected = currentImageURL
+        let existing = images.firstIndex {
+            $0 == visible || ($0.lastPathComponent.caseInsensitiveCompare(visible.lastPathComponent) == .orderedSame
+                && PhotoFileVersion(at: $0) == version)
+        }
+        let replacesSelection = existing.map { images[$0] == selected } ?? false
+        if let existing {
+            // Recreate the URL to discard resource values cached during enumeration.
+            images[existing] = URL(fileURLWithPath: images[existing].path, isDirectory: false)
+        } else {
+            images.append(visible)
+        }
+        images = sort.sorted(images)
+        currentIndex = selected.flatMap { images.firstIndex(of: $0) } ?? 0
+        if replacesSelection {
+            reloadCurrentPreview()
+        } else if selected != currentImageURL {
+            loadCurrentImage()
+        } else {
+            persistReviewPosition()
+        }
+    }
+
+    func reloadCurrentPreview() {
+        previewState = .empty
+        loadCurrentImage()
+    }
+
     func updateImageList(removing removed: URL? = nil, adding added: URL? = nil, selecting selection: URL? = nil) {
         let previous = currentImageURL
         if let removed, let index = previous == removed ? currentIndex : images.firstIndex(of: removed) {
@@ -373,7 +428,7 @@ final class ReviewState {
         if let selected = selection ?? previous, selected != removed, let index = images.firstIndex(of: selected) {
             currentIndex = index
         } else {
-            currentIndex = min(currentIndex, max(0, images.count - 1))
+            currentIndex = clampedIndex(currentIndex)
         }
         if previous != currentImageURL {
             loadCurrentImage()

@@ -388,8 +388,7 @@ struct StatusBarView: View {
                 .accessibilityValue(isActive ? count?.description ?? "" : "")
                 .contextMenu {
                     Button("Set Target Folder…") {
-                        targets.selectSlot(slot)
-                        targets.setTargetFolder(for: slot)
+                        targets.selectSlot(slot, assignFolder: true)
                     }
                     if let targetURL {
                         Button("Reveal Target in Finder") {

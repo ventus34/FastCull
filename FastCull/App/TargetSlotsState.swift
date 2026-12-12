@@ -39,12 +39,12 @@ final class TargetSlotsState {
         refreshPhotoCount()
     }
 
-    func selectSlot(_ slot: Int) {
+    func selectSlot(_ slot: Int, assignFolder: Bool = false) {
         guard Self.slotRange.contains(slot) else { return }
         activeSlot = slot
         persistSlots()
         refreshPhotoCount()
-        if folders[slot] == nil {
+        if assignFolder || folders[slot] == nil {
             setTargetFolder(for: slot)
         } else if let url = folders[slot] {
             toasts.show("Slot \(slot): \(url.lastPathComponent)/")

@@ -86,8 +86,8 @@ enum ExportSize: Sendable {
             return (targetWidth, targetHeight)
         }
         return (
-            max(1, Int((Double(width) * scale).rounded())),
-            max(1, Int((Double(height) * scale).rounded()))
+            max(1, Int(exactly: (Double(width) * scale).rounded()) ?? width),
+            max(1, Int(exactly: (Double(height) * scale).rounded()) ?? height)
         )
     }
 }
@@ -179,6 +179,7 @@ public struct ExportResult: Sendable {
 
 public enum ImageExportError: LocalizedError, Sendable {
     case invalidDimensions
+    case resizeMemoryLimit
     case failedToResize
     case failedToCreateDestination
     case failedToFinalize
@@ -186,7 +187,9 @@ public enum ImageExportError: LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .invalidDimensions:
-            return "Invalid output dimensions"
+            return "Output dimensions must be between 1 and \(ImageExporter.maxOutputEdge) pixels per side"
+        case .resizeMemoryLimit:
+            return "This resize exceeds the working memory limit. Choose a smaller size or a different algorithm."
         case .failedToResize:
             return "Failed to resize image"
         case .failedToCreateDestination:
@@ -198,15 +201,49 @@ public enum ImageExportError: LocalizedError, Sendable {
 }
 
 public enum ImageExporter {
+    static let maxOutputEdge = 65_535
+    private static let resizeMemoryLimit: UInt64 = 1_024 * 1_024 * 1_024
+
+    static func validateSize(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        width: Int,
+        height: Int,
+        algorithm: DownsamplingAlgorithm
+    ) throws {
+        let outputRange = 1...maxOutputEdge
+        guard outputRange.contains(width), outputRange.contains(height) else {
+            throw ImageExportError.invalidDimensions
+        }
+        if width == sourceWidth && height == sourceHeight { return }
+
+        // Bound each factor before multiplying and leave room for aligned rows.
+        guard outputRange.contains(sourceWidth), outputRange.contains(sourceHeight) else {
+            throw ImageExportError.resizeMemoryLimit
+        }
+        let sourceBytes = UInt64(4 * sourceWidth + 64) * UInt64(sourceHeight)
+        let outputBytes = UInt64(4 * width + 64) * UInt64(height)
+        let workingBytes: UInt64
+        switch algorithm {
+        case .bicubic:
+            // Double RGBA intermediate and a copy of the output image.
+            workingBytes = sourceBytes + outputBytes * 2 + UInt64(width) * UInt64(sourceHeight) * 32
+        case .lanczos:
+            workingBytes = sourceBytes + outputBytes * 2
+        case .cgHigh, .bilinear, .nearest:
+            workingBytes = outputBytes * 2
+        }
+        guard workingBytes <= resizeMemoryLimit else { throw ImageExportError.resizeMemoryLimit }
+    }
+
     public static func resize(
         _ cgImage: CGImage,
         toWidth width: Int,
         height: Int,
         algorithm: DownsamplingAlgorithm
     ) throws -> CGImage {
-        guard width > 0, height > 0 else {
-            throw ImageExportError.invalidDimensions
-        }
+        try validateSize(sourceWidth: cgImage.width, sourceHeight: cgImage.height,
+                         width: width, height: height, algorithm: algorithm)
         if cgImage.width == width && cgImage.height == height {
             return cgImage
         }

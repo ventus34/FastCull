@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-public struct CopiedFileVersion: Equatable, Sendable {
+public struct PhotoFileVersion: Equatable, Sendable {
     private let device: dev_t
     private let inode: ino_t
     private let creationSeconds: time_t
@@ -10,13 +10,13 @@ public struct CopiedFileVersion: Equatable, Sendable {
     private let modificationNanoseconds: Int
     private let size: off_t
 
-    fileprivate init?(at url: URL) {
+    init?(at url: URL) {
         var metadata = stat()
         let found = url.withUnsafeFileSystemRepresentation { path in
             guard let path else { return false }
             return lstat(path, &metadata) == 0
         }
-        guard found, metadata.st_ino != 0 else { return nil }
+        guard found, metadata.st_ino != 0, metadata.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { return nil }
         self.device = metadata.st_dev
         self.inode = metadata.st_ino
         self.creationSeconds = metadata.st_birthtimespec.tv_sec
@@ -28,20 +28,20 @@ public struct CopiedFileVersion: Equatable, Sendable {
 }
 
 public enum UndoAction: Sendable, Equatable {
-    case copied(sourceURL: URL, destinationURL: URL, version: CopiedFileVersion?)
-    case moved(sourceURL: URL, destinationURL: URL)
-    case trashed(originalURL: URL, trashedURL: URL)
+    case copied(sourceURL: URL, destinationURL: URL, sourceVersion: PhotoFileVersion, destinationVersion: PhotoFileVersion?)
+    case moved(sourceURL: URL, destinationURL: URL, destinationVersion: PhotoFileVersion?)
+    case trashed(originalURL: URL, trashedURL: URL, destinationVersion: PhotoFileVersion?)
 
     var sourceURL: URL {
         switch self {
-        case .copied(let url, _, _), .moved(let url, _), .trashed(let url, _):
+        case .copied(let url, _, _, _), .moved(let url, _, _), .trashed(let url, _, _):
             return url
         }
     }
 
     var destinationURL: URL {
         switch self {
-        case .copied(_, let url, _), .moved(_, let url), .trashed(_, let url):
+        case .copied(_, let url, _, _), .moved(_, let url, _), .trashed(_, let url, _):
             return url
         }
     }
@@ -51,16 +51,20 @@ public enum UndoAction: Sendable, Equatable {
         return true
     }
 
-    var canUndo: Bool {
-        if case .copied(_, _, let version) = self { return version != nil }
-        return true
+    var destinationVersion: PhotoFileVersion? {
+        switch self {
+        case .copied(_, _, _, let version), .moved(_, _, let version), .trashed(_, _, let version):
+            return version
+        }
     }
 }
 
 public enum FileOperationError: LocalizedError, Sendable {
     case targetFolderMissing(URL)
     case undoSourceMissing(URL)
-    case undoCopyChanged(URL)
+    case sourceChanged(URL)
+    case undoDestinationChanged(URL)
+    case undoOriginalChanged(URL)
     case destinationAlreadyExists(URL)
 
     public var errorDescription: String? {
@@ -69,8 +73,12 @@ public enum FileOperationError: LocalizedError, Sendable {
             return "Target folder not found: \(url.lastPathComponent)"
         case .undoSourceMissing:
             return "Cannot undo: file no longer exists"
-        case .undoCopyChanged(let url):
+        case .sourceChanged(let url):
+            return "\(url.lastPathComponent) changed or is no longer available"
+        case .undoDestinationChanged(let url):
             return "Cannot undo: \(url.lastPathComponent) has changed"
+        case .undoOriginalChanged(let url):
+            return "Cannot undo copy: the original \(url.lastPathComponent) has changed or is missing"
         case .destinationAlreadyExists(let url):
             return "Cannot restore: \(url.lastPathComponent) already exists"
         }
@@ -78,7 +86,7 @@ public enum FileOperationError: LocalizedError, Sendable {
 
     var canRetryUndo: Bool {
         switch self {
-        case .undoSourceMissing, .undoCopyChanged:
+        case .undoSourceMissing, .sourceChanged, .undoDestinationChanged, .undoOriginalChanged:
             return false
         case .targetFolderMissing, .destinationAlreadyExists:
             return true
@@ -169,64 +177,63 @@ public actor FileOperations {
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
     }
 
-    public func copy(sourceURL: URL, to targetDirectory: URL) throws -> URL {
-        guard Self.directoryExists(at: targetDirectory) else {
-            throw FileOperationError.targetFolderMissing(targetDirectory)
+    func copyRecordingUndo(sourceURL: URL, expectedVersion: PhotoFileVersion, to targetDirectory: URL) throws -> UndoAction {
+        let destination = try Self.transferDestination(for: sourceURL, in: targetDirectory)
+        try Self.requireVersion(expectedVersion, at: sourceURL)
+        try FileManager.default.copyItem(at: sourceURL, to: destination)
+        return .copied(sourceURL: sourceURL, destinationURL: destination, sourceVersion: expectedVersion,
+                       destinationVersion: PhotoFileVersion(at: destination))
+    }
+
+    func moveRecordingUndo(sourceURL: URL, expectedVersion: PhotoFileVersion, to targetDirectory: URL) throws -> UndoAction {
+        let destination = try Self.transferDestination(for: sourceURL, in: targetDirectory)
+        try Self.requireVersion(expectedVersion, at: sourceURL)
+        try FileManager.default.moveItem(at: sourceURL, to: destination)
+        return .moved(sourceURL: sourceURL, destinationURL: destination, destinationVersion: PhotoFileVersion(at: destination))
+    }
+
+    func trashRecordingUndo(sourceURL: URL, expectedVersion: PhotoFileVersion) throws -> UndoAction? {
+        try Self.requireVersion(expectedVersion, at: sourceURL)
+        guard let destination = try trashHandler(sourceURL) else { return nil }
+        return .trashed(originalURL: sourceURL, trashedURL: destination, destinationVersion: PhotoFileVersion(at: destination))
+    }
+
+    private static func transferDestination(for source: URL, in folder: URL) throws -> URL {
+        guard directoryExists(at: folder) else {
+            throw FileOperationError.targetFolderMissing(folder)
         }
-        let fm = FileManager.default
-        let destinationURL = Self.uniqueDestinationURL(for: sourceURL, in: targetDirectory, fileManager: fm)
-        try fm.copyItem(at: sourceURL, to: destinationURL)
-        return destinationURL
+        return uniqueDestinationURL(for: source, in: folder)
     }
 
-    func copyRecordingUndo(sourceURL: URL, to targetDirectory: URL) throws -> UndoAction {
-        let destinationURL = try copy(sourceURL: sourceURL, to: targetDirectory)
-        return .copied(sourceURL: sourceURL, destinationURL: destinationURL, version: CopiedFileVersion(at: destinationURL))
-    }
-
-    public func move(sourceURL: URL, to targetDirectory: URL) throws -> URL {
-        guard Self.directoryExists(at: targetDirectory) else {
-            throw FileOperationError.targetFolderMissing(targetDirectory)
+    private static func requireVersion(_ expected: PhotoFileVersion, at url: URL) throws {
+        guard PhotoFileVersion(at: url) == expected else {
+            throw FileOperationError.sourceChanged(url)
         }
-        let fm = FileManager.default
-        let destinationURL = Self.uniqueDestinationURL(for: sourceURL, in: targetDirectory, fileManager: fm)
-        try fm.moveItem(at: sourceURL, to: destinationURL)
-        return destinationURL
-    }
-
-    public func trash(sourceURL: URL) throws -> URL? {
-        try trashHandler(sourceURL)
     }
 
     public func performUndo(_ action: UndoAction) throws {
+        let source = action.sourceURL
+        let destination = action.destinationURL
         let fm = FileManager.default
-        switch action {
-        case .copied(_, let destinationURL, let version):
-            guard let currentVersion = CopiedFileVersion(at: destinationURL) else {
-                throw FileOperationError.undoSourceMissing(destinationURL)
+        if case .copied(_, _, let sourceVersion, _) = action {
+            guard PhotoFileVersion(at: source) == sourceVersion else {
+                throw FileOperationError.undoOriginalChanged(source)
             }
-            guard currentVersion == version else {
-                throw FileOperationError.undoCopyChanged(destinationURL)
-            }
-            try fm.removeItem(at: destinationURL)
+        } else if fm.fileExists(atPath: source.path) {
+            throw FileOperationError.destinationAlreadyExists(source)
+        }
 
-        case .moved(let sourceURL, let destinationURL):
-            guard fm.fileExists(atPath: destinationURL.path) else {
-                throw FileOperationError.undoSourceMissing(destinationURL)
+        guard let expected = action.destinationVersion, PhotoFileVersion(at: destination) == expected else {
+            if !fm.fileExists(atPath: destination.path) {
+                throw FileOperationError.undoSourceMissing(destination)
             }
-            guard !fm.fileExists(atPath: sourceURL.path) else {
-                throw FileOperationError.destinationAlreadyExists(sourceURL)
-            }
-            try fm.moveItem(at: destinationURL, to: sourceURL)
+            throw FileOperationError.undoDestinationChanged(destination)
+        }
 
-        case .trashed(let originalURL, let trashedURL):
-            guard fm.fileExists(atPath: trashedURL.path) else {
-                throw FileOperationError.undoSourceMissing(trashedURL)
-            }
-            guard !fm.fileExists(atPath: originalURL.path) else {
-                throw FileOperationError.destinationAlreadyExists(originalURL)
-            }
-            try fm.moveItem(at: trashedURL, to: originalURL)
+        if action.removedSource {
+            try fm.moveItem(at: destination, to: source)
+        } else {
+            _ = try trashHandler(destination)
         }
     }
 }
