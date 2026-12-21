@@ -248,6 +248,190 @@ final class ImageExporterTests {
 
     @Test
     @MainActor
+    func exportInputValidationAndPersistence() {
+        let suiteName = "FastCullValidatedExport-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let options = ExportOptions(userDefaults: defaults)
+        options.configure(forWidth: 4000, height: 3000)
+        options.resizeMode = .maxEdge
+
+        for value in [1, 8, 15, 16, ImageExporter.maxOutputEdge] {
+            options.updateMaxEdgeText(String(value))
+            #expect(options.validationMessage == nil)
+            #expect(options.maxEdge == value)
+            let restored = ExportOptions(userDefaults: defaults)
+            #expect(restored.maxEdge == value)
+            #expect(restored.maxEdgeText == String(value))
+        }
+
+        let invalid = ["", "  ", "abc", "0", "-5", String(Int.max) + "0"]
+        for text in invalid + [String(ImageExporter.maxOutputEdge + 1)] {
+            options.updateMaxEdgeText(text)
+            #expect(options.maxEdgeText == text)
+            #expect(options.validationMessage != nil)
+            #expect(options.exportSize == nil)
+            #expect(ExportOptions(userDefaults: defaults).maxEdge == ImageExporter.maxOutputEdge)
+        }
+        options.setMaxEdgePreset(8)
+        #expect(options.validationMessage == nil)
+        #expect(options.resolvedDimensions().width == 8)
+        #expect(options.resolvedDimensions().height == 6)
+        options.updateMaxEdgeText("0")
+
+        options.resizeMode = .percent
+        for value in [1, 100, 25] {
+            options.updatePercentText(String(value))
+            #expect(options.validationMessage == nil)
+            #expect(ExportOptions(userDefaults: defaults).percent == value)
+        }
+        for text in invalid + ["101", "150"] {
+            options.updatePercentText(text)
+            #expect(options.percentText == text)
+            #expect(options.validationMessage != nil)
+            #expect(options.exportSize == nil)
+            #expect(ExportOptions(userDefaults: defaults).percent == 25)
+        }
+        options.resizeMode = .original
+        #expect(options.validationMessage == nil)
+        options.configure(forWidth: 4000, height: 3000)
+        #expect(options.maxEdgeText == "8")
+        #expect(options.percentText == "25")
+        options.resizeMode = .percent
+        #expect(options.validationMessage == nil)
+        #expect(options.resolvedDimensions().width == 1000)
+    }
+
+    @Test
+    @MainActor
+    func invalidExportTextBlocksPickerAndAllowsCorrectedExport() async throws {
+        let suiteName = "FastCullInvalidExport-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let source = tempDir.appendingPathComponent("source.png")
+        let destination = tempDir.appendingPathComponent("output.png")
+        try writeImage(makeTestCGImage(width: 100, height: 50), to: source, type: UTType.png.identifier as CFString)
+        var pickerCalls = 0
+        let state = AppState(userDefaults: defaults, savePanelPicker: { _, _, _ in
+            pickerCalls += 1
+            return destination
+        })
+        state.review.openFolder(tempDir)
+        state.openExportSheet()
+        state.export.options.format = .png
+        state.export.options.resizeMode = .percent
+        for text in ["0", "", "abc", "150"] {
+            state.export.options.updatePercentText(text)
+            state.export.performExport()
+        }
+        state.export.options.resizeMode = .maxEdge
+        state.export.options.updateMaxEdgeText("0")
+        state.export.performExport()
+        #expect(pickerCalls == 0)
+        #expect(!state.export.isExporting)
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+        state.export.options.updateMaxEdgeText("8")
+        state.export.performExport()
+        await state.fileOperations.waitUntilIdle()
+        #expect(pickerCalls == 1)
+        let actual = try ImageLoader.decodeImage(at: destination)
+        #expect(actual.pixelWidth == 8)
+        #expect(actual.pixelHeight == 4)
+    }
+
+    @Test
+    @MainActor
+    func exportRechecksDraftAfterSavePickerReturns() async throws {
+        let suiteName = "FastCullModalExport-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let source = tempDir.appendingPathComponent("source.png")
+        let destination = tempDir.appendingPathComponent("output.png")
+        try writeImage(makeTestCGImage(width: 100, height: 50), to: source, type: UTType.png.identifier as CFString)
+        var options: ExportOptions?
+        let state = AppState(userDefaults: defaults, savePanelPicker: { _, _, _ in
+            options?.updatePercentText("150")
+            return destination
+        })
+        options = state.export.options
+        state.review.openFolder(tempDir)
+        state.openExportSheet()
+        state.export.options.format = .png
+        state.export.options.resizeMode = .percent
+        state.export.options.setPercentPreset(50)
+        state.export.performExport()
+        await state.fileOperations.waitUntilIdle()
+        #expect(state.export.options.validationMessage != nil)
+        #expect(!state.export.isExporting)
+        #expect(state.export.isShowingSheet)
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+    }
+
+    @Test
+    func exportRejectsSourceAndFileAliases() throws {
+        let source = tempDir.appendingPathComponent("original.png")
+        try writeImage(makeTestCGImage(width: 100, height: 50), to: source, type: UTType.png.identifier as CFString)
+        let original = try Data(contentsOf: source)
+        let symlink = tempDir.appendingPathComponent("symbolic.png")
+        let hardlink = tempDir.appendingPathComponent("hard.png")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: source)
+        try FileManager.default.linkItem(at: source, to: hardlink)
+        let subdirectory = tempDir.appendingPathComponent("sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: subdirectory, withIntermediateDirectories: true)
+        let normalizedAlias = subdirectory.appendingPathComponent("../original.png")
+        for (input, output) in [(source, source), (source, symlink), (source, hardlink),
+                                (symlink, source), (source, normalizedAlias)] {
+            let request = ExportRequest(sourceURL: input, destinationURL: output, format: .png,
+                                        quality: 1, targetWidth: 20, targetHeight: 10,
+                                        algorithm: .lanczos, preserveMetadata: true)
+            do {
+                _ = try ImageExporter.export(request)
+                Issue.record("Export unexpectedly accepted identical source and destination")
+            } catch ImageExportError.destinationIsSource {
+                // Expected.
+            }
+            #expect(try Data(contentsOf: source) == original)
+        }
+    }
+
+    @Test
+    @MainActor
+    func rejectedSelfExportLeavesSheetOpenForRetry() async throws {
+        let suiteName = "FastCullSelfExport-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let source = tempDir.appendingPathComponent("original.png")
+        let output = tempDir.appendingPathComponent("converted.png")
+        try writeImage(makeTestCGImage(width: 100, height: 50), to: source, type: UTType.png.identifier as CFString)
+        let original = try Data(contentsOf: source)
+        var destination = source
+        let state = AppState(userDefaults: defaults, savePanelPicker: { _, _, _ in destination })
+        state.review.openFolder(tempDir)
+        state.openExportSheet()
+        state.export.options.format = .png
+        state.export.options.resizeMode = .percent
+        state.export.options.setPercentPreset(50)
+        let initialImages = state.review.images
+        state.export.performExport()
+        await state.fileOperations.waitUntilIdle()
+        #expect(try Data(contentsOf: source) == original)
+        #expect(state.export.isShowingSheet)
+        #expect(!state.export.isExporting)
+        #expect(state.export.errorMessage != nil)
+        #expect(state.review.images == initialImages)
+        #expect(state.culling.undoStack.isEmpty)
+
+        destination = output
+        state.export.performExport()
+        await state.fileOperations.waitUntilIdle()
+        #expect(!state.export.isShowingSheet)
+        #expect(state.export.errorMessage == nil)
+        #expect(try Data(contentsOf: source) == original)
+        #expect(try ImageLoader.decodeImage(at: output).pixelWidth == 50)
+    }
+
+    @Test
+    @MainActor
     func customResizeRelocksToLastEditedAxisAndRejectsOversizedInput() {
         let suiteName = "FastCullCustomResize-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

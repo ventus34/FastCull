@@ -12,14 +12,16 @@ Minimalist, zero-latency photo culling application for macOS 14.0+ (Sonoma / Seq
 
 ## Features
 
-- **Instant Keyboard Culling**: Single-keystroke Copy (`C`), Move (`M`), and Trash (`D` / `Backspace`) with optimistic UI updates and immediate advance to the next image.
+- **Instant Keyboard Culling**: Single-keystroke Copy (`C`), Move (`M`), and Trash (`D` / `Backspace`) with optimistic UI updates and immediate advance to the next image. Holding Copy, Move or Trash triggers only one operation.
 - **Color-Managed Rendering**: Decoded via `CGImageSource` with automatic EXIF orientation, preserved source `CGColorSpace` (sRGB, Display P3, AdobeRGB), and `CALayer` trilinear filtering.
 - **Fast RAW Support**: Extracts embedded JPEG previews from `.cr2`, `.cr3`, `.nef`, `.arw`, `.dng`, `.raf`, `.orf`, `.rw2` files for instant culling.
-- **Zero-Latency Preloading**: Sliding-window `NSCache` (512 MB limit) asynchronously preloading `i + 1`, `i + 2`, and `i - 1`.
+- **Zero-Latency Preloading**: Sliding-window `NSCache` (512 MB limit) asynchronously preloading `i + 1`, `i + 2`, `i + 3`, and `i - 1`.
 - **Resume the last review** from the start screen. FastCull remembers the last folder and photo between launches. If the photo is gone, it returns to the saved position in the sorted list or the last available photo.
 - **Check exposure at a glance** with the lens, aperture, shutter speed, and ISO on the status bar. Hover over the filename for the full available EXIF details, dimensions, and file size.
-- **Switch between five persistent target slots** with `1`–`5`. The active slot shows the number of supported image files directly in its folder, including RAW and JPEG files counted separately. The count refreshes when the target changes, after file operations that affect it, and when FastCull becomes active.
+- **Switch between five persistent target slots** with `1`–`5` (including keyboard layouts that require Shift to enter digits). The active slot shows the number of supported image files directly in its folder, including RAW and JPEG files counted separately. The count refreshes when the target changes, after file operations that affect it, and when FastCull becomes active.
 - **Undo file operations** with `Cmd+Z`. File operations run in order, keep both files on a name collision, and retain up to 50 undo actions. Undo Copy sends the copy to the Trash if both the original and the copy are unchanged. Hover over the Undo button to see which action and file it will affect.
+- **Safe Save / Convert**: Export validates the entered dimensions and requires a different destination from the source image. Replacing another file is supported; export is outside the culling Undo history.
+- **Symbolic links to images**: Previews are available, while Copy, Move and Trash are disabled to protect the linked original.
 - **1:1 Pixel Zoom & Pan**: Toggle Fit-to-Window ↔ 100% with `Z` or double-click, with smooth click-and-drag panning.
 
 ## Keyboard Shortcuts

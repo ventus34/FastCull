@@ -85,8 +85,8 @@ public final class KeyboardMonitor {
         }
     }
 
-    private func handleKeyEvent(_ event: NSEvent) -> NSEvent? {
-        if NSApp.modalWindow != nil || event.window?.sheets.isEmpty == false {
+    func handleKeyEvent(_ event: NSEvent) -> NSEvent? {
+        if NSApp?.modalWindow != nil || event.window?.sheets.isEmpty == false {
             return event
         }
 
@@ -114,6 +114,15 @@ public final class KeyboardMonitor {
             default:
                 return event
             }
+        }
+
+        // Some layouts (e.g. French and Czech) require Shift to type digits.
+        if relevantModifiers == .shift {
+            if let character = event.characters, let slot = Self.slotNumber(for: character) {
+                if !event.isARepeat { actions.selectSlot(slot) }
+                return nil
+            }
+            return event
         }
 
         guard relevantModifiers.isEmpty else {
@@ -145,7 +154,7 @@ public final class KeyboardMonitor {
             }
             return nil
         case 51, 117: // Backspace/Delete, Forward Delete
-            actions.trash()
+            if !event.isARepeat { actions.trash() }
             return nil
         default:
             break
@@ -155,15 +164,20 @@ public final class KeyboardMonitor {
             return event
         }
 
+        if let slot = Self.slotNumber(for: character) {
+            if !event.isARepeat { actions.selectSlot(slot) }
+            return nil
+        }
+
         switch character {
         case "c":
-            actions.copy()
+            if !event.isARepeat { actions.copy() }
             return nil
         case "m":
-            actions.move()
+            if !event.isARepeat { actions.move() }
             return nil
         case "d":
-            actions.trash()
+            if !event.isARepeat { actions.trash() }
             return nil
         case "s":
             if !event.isARepeat {
@@ -180,23 +194,15 @@ public final class KeyboardMonitor {
                 actions.toggleZoom()
             }
             return nil
-        case "1":
-            if !event.isARepeat { actions.selectSlot(1) }
-            return nil
-        case "2":
-            if !event.isARepeat { actions.selectSlot(2) }
-            return nil
-        case "3":
-            if !event.isARepeat { actions.selectSlot(3) }
-            return nil
-        case "4":
-            if !event.isARepeat { actions.selectSlot(4) }
-            return nil
-        case "5":
-            if !event.isARepeat { actions.selectSlot(5) }
-            return nil
         default:
             return event
+        }
+    }
+
+    private static func slotNumber(for character: String) -> Int? {
+        switch character {
+        case "1", "2", "3", "4", "5": return Int(character)
+        default: return nil
         }
     }
 }

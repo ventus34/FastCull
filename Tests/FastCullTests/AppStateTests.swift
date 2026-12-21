@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -298,6 +299,129 @@ final class AppStateTests {
         await state.fileOperations.waitUntilIdle()
 
         #expect(state.culling.undoStack.count == CullingState.maxUndoCount)
+    }
+
+    @Test(arguments: ["c", "m", "d"])
+    func repeatedShortcutOnlyActsOnOnePhoto(command: String) async throws {
+        let photoCount = command == "c" ? 1 : 3
+        for index in 1...photoCount {
+            try writeDummyPNG(named: "photo\(index).png", in: sourceDir)
+        }
+        let target = targetDir
+        let operations = FileOperations { url in
+            let destination = target.appendingPathComponent(url.lastPathComponent)
+            try FileManager.default.moveItem(at: url, to: destination)
+            return destination
+        }
+        let state = AppState(fileOperations: operations, userDefaults: userDefaults,
+                             folderPicker: { _, _ in target })
+        try await openFolderWithCachedPreviews(state)
+        state.targets.setTargetFolder(for: 1)
+        let monitor = KeyboardMonitor(actions: .init(
+            next: {}, previous: {}, copy: { state.culling.copyCurrentImage() },
+            move: { state.culling.moveCurrentImage() }, trash: { state.culling.trashCurrentImage() },
+            setTarget: {}, selectSlot: { _ in }, undo: {}, toggleZoom: {}, openFolder: {}
+        ))
+
+        let codes: [String: UInt16] = ["c": 8, "m": 46, "d": 2]
+        func press(repeating: Bool) throws {
+            let input = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil, characters: command,
+                charactersIgnoringModifiers: command, isARepeat: repeating, keyCode: codes[command]!
+            ))
+            #expect(monitor.handleKeyEvent(input) == nil)
+        }
+
+        try press(repeating: false)
+        for _ in 0..<4 {
+            try press(repeating: true)
+        }
+        await operations.waitUntilIdle()
+        #expect(state.culling.undoStack.count == 1)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).count == 1)
+        #expect(state.review.images.count == (command == "c" ? 1 : 2))
+
+        try press(repeating: false)
+        await operations.waitUntilIdle()
+        #expect(state.culling.undoStack.count == 2)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).count == 2)
+    }
+
+    @Test
+    func symbolicLinksArePreviewOnlyWithExplanation() async throws {
+        let fm = FileManager.default
+        let image = try writeDummyPNG(named: "original.png", in: sourceDir)
+        let names = ["absolute.png", "relative.png"]
+        try fm.createSymbolicLink(at: sourceDir.appendingPathComponent(names[0]), withDestinationURL: image)
+        try fm.createSymbolicLink(atPath: sourceDir.appendingPathComponent(names[1]).path, withDestinationPath: image.lastPathComponent)
+        let bytes = try Data(contentsOf: image)
+        var pickerCalls = 0
+        let ops = FileOperations { _ in
+            Issue.record("Symbolic link reached trash handler")
+            return nil
+        }
+        let state = AppState(fileOperations: ops, userDefaults: userDefaults,
+                             folderPicker: { _, _ in pickerCalls += 1; return self.targetDir })
+
+        for name in names {
+            let link = sourceDir.appendingPathComponent(name)
+            state.review.openFolder(sourceDir, selecting: link)
+            #expect(state.review.currentImageURL?.lastPathComponent == name)
+            #expect(state.review.currentImageIsSymbolicLink)
+            for _ in 0..<150 where state.review.currentPreview == nil && !state.review.currentImageFailed {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(state.review.currentPreview?.pixelWidth == 4)
+            #expect(!state.culling.canCullCurrentImage)
+            state.culling.copyCurrentImage()
+            #expect(state.toasts.message?.text.contains("symbolic links") == true)
+            state.culling.moveCurrentImage()
+            #expect(state.toasts.message?.isError == true)
+            state.culling.trashCurrentImage()
+            await ops.waitUntilIdle()
+            #expect(state.culling.undoStack.isEmpty)
+            #expect(FileOperations.isSymbolicLink(at: link))
+        }
+        // A link may become dangling after the directory scan.
+        let temporaryImage = try writeDummyPNG(named: "temporary.png", in: targetDir)
+        let broken = sourceDir.appendingPathComponent("broken.png")
+        try fm.createSymbolicLink(at: broken, withDestinationURL: temporaryImage)
+        state.review.openFolder(sourceDir, selecting: broken)
+        try #require(state.review.currentImageURL?.lastPathComponent == "broken.png")
+        try fm.removeItem(at: temporaryImage)
+        state.review.reloadCurrentPreview()
+        for _ in 0..<150 where !state.review.currentImageFailed {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(state.review.currentImageFailed)
+        #expect(state.review.currentImageIsSymbolicLink)
+        state.culling.trashCurrentImage()
+        await ops.waitUntilIdle()
+        #expect(state.culling.undoStack.isEmpty)
+        #expect(FileOperations.isSymbolicLink(at: broken))
+        #expect(state.toasts.message?.isError == true)
+
+        #expect(pickerCalls == 0)
+        #expect(try Data(contentsOf: image) == bytes)
+        #expect(try fm.contentsOfDirectory(atPath: targetDir.path).isEmpty)
+        state.review.openFolder(sourceDir, selecting: image)
+        #expect(!state.review.currentImageIsSymbolicLink)
+        for _ in 0..<150 where !state.culling.canCullCurrentImage {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(state.culling.canCullCurrentImage)
+
+        let folderLink = tempDir.appendingPathComponent("source-link", isDirectory: true)
+        try fm.createSymbolicLink(at: folderLink, withDestinationURL: sourceDir)
+        state.review.openFolder(folderLink)
+        let index = try #require(state.review.images.firstIndex(where: { $0.lastPathComponent == image.lastPathComponent }))
+        state.review.jumpToImage(number: index + 1)
+        #expect(!state.review.currentImageIsSymbolicLink)
+        for _ in 0..<150 where !state.culling.canCullCurrentImage {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(state.culling.canCullCurrentImage)
     }
 
     @Test

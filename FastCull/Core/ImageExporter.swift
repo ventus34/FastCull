@@ -1,5 +1,6 @@
 import Accelerate
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -183,6 +184,8 @@ public enum ImageExportError: LocalizedError, Sendable {
     case failedToResize
     case failedToCreateDestination
     case failedToFinalize
+    case destinationIsSource
+    case cannotVerifyFileIdentity
 
     public var errorDescription: String? {
         switch self {
@@ -196,6 +199,10 @@ public enum ImageExportError: LocalizedError, Sendable {
             return "Could not create destination image file"
         case .failedToFinalize:
             return "Failed to write output image"
+        case .destinationIsSource:
+            return "Choose a different file name or location to preserve the original image."
+        case .cannotVerifyFileIdentity:
+            return "Could not verify the source or destination file. Choose a different location and try again."
         }
     }
 }
@@ -292,7 +299,36 @@ public enum ImageExporter {
         }
     }
 
+    private static func fileMetadata(at url: URL) throws -> stat? {
+        var metadata = stat()
+        return try url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { throw ImageExportError.cannotVerifyFileIdentity }
+            if stat(path, &metadata) == 0 { return metadata }
+            if errno == ENOENT { return nil }
+            throw ImageExportError.cannotVerifyFileIdentity
+        }
+    }
+
+    private static func verifyDistinctFiles(source: URL, destination: URL) throws {
+        // Follow links for this comparison only. Culling still validates the
+        // directory entry itself with lstat before moving or trashing it.
+        guard source.isFileURL, destination.isFileURL,
+              let original = try fileMetadata(at: source) else {
+            throw ImageExportError.cannotVerifyFileIdentity
+        }
+
+        guard let existing = try fileMetadata(at: destination) else { return }
+        guard original.st_dev == existing.st_dev else { return }
+        guard original.st_ino != 0, existing.st_ino != 0 else {
+            throw ImageExportError.cannotVerifyFileIdentity
+        }
+        guard original.st_ino != existing.st_ino else {
+            throw ImageExportError.destinationIsSource
+        }
+    }
+
     public static func export(_ request: ExportRequest) throws -> ExportResult {
+        try verifyDistinctFiles(source: request.sourceURL, destination: request.destinationURL)
         let decoded = try ImageLoader.decodeFullResolutionImage(at: request.sourceURL)
         let target = request.size.dimensions(forWidth: decoded.pixelWidth, height: decoded.pixelHeight)
         let outputImage = try resize(
@@ -323,6 +359,9 @@ public enum ImageExporter {
             destinationProps[kCGImageDestinationLossyCompressionQuality] = clampedQuality
         }
 
+        // Repeat the check immediately before handing the destination to ImageIO,
+        // since decoding and resizing can take time.
+        try verifyDistinctFiles(source: request.sourceURL, destination: request.destinationURL)
         let uti = request.format.utType.identifier as CFString
         guard let destination = CGImageDestinationCreateWithURL(
             request.destinationURL as CFURL,

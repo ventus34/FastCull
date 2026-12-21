@@ -172,6 +172,14 @@ public actor FileOperations {
         return resolvedA.path == resolvedB.path
     }
 
+    static func isSymbolicLink(at url: URL) -> Bool {
+        var metadata = stat()
+        return url.withUnsafeFileSystemRepresentation { path in
+            guard let path, lstat(path, &metadata) == 0 else { return false }
+            return metadata.st_mode & mode_t(S_IFMT) == mode_t(S_IFLNK)
+        }
+    }
+
     public static func directoryExists(at url: URL) -> Bool {
         var isDir: ObjCBool = false
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue

@@ -94,19 +94,26 @@ struct StatusBarView: View {
         let fileDetails = [dimensions, size].compactMap { $0 }
         let cameraDetails = [lens, aperture, shutter, iso].compactMap { $0 }
         let exposure = [aperture, shutter].compactMap { $0 }
-        let tooltip = ([filename] + fileDetails + [exif?.tooltipSummary].compactMap { $0 })
+        let linkDetails = review.currentImageIsSymbolicLink ? ["Symbolic link"] : []
+        let linkHelp = review.currentImageIsSymbolicLink
+            ? ["Symbolic link — Copy, Move and Trash are unavailable."] : []
+        let tooltip = ([filename] + linkHelp + fileDetails + [exif?.tooltipSummary].compactMap { $0 })
             .filter { !$0.isEmpty }.joined(separator: "\n")
 
         return ViewThatFits(in: .horizontal) {
-            imageInfoRow(filename, details: fileDetails + cameraDetails)
-            if !cameraDetails.isEmpty {
-                imageInfoRow(filename, details: cameraDetails, filenameWidth: 160)
+            imageInfoRow(filename, details: linkDetails + fileDetails + cameraDetails)
+            if review.currentImageIsSymbolicLink {
+                imageInfoRow(filename, details: linkDetails)
+            } else {
+                if !cameraDetails.isEmpty {
+                    imageInfoRow(filename, details: cameraDetails, filenameWidth: 160)
+                }
+                imageInfoRow(
+                    filename,
+                    details: exposure.isEmpty ? [iso ?? lens].compactMap { $0 } : exposure,
+                    fallbackDetail: exposure.count > 1 ? shutter : nil
+                )
             }
-            imageInfoRow(
-                filename,
-                details: exposure.isEmpty ? [iso ?? lens].compactMap { $0 } : exposure,
-                fallbackDetail: exposure.count > 1 ? shutter : nil
-            )
         }
         .help(tooltip)
     }

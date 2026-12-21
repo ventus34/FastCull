@@ -19,7 +19,7 @@ final class CullingState {
     }
 
     private var cullableImage: CullableImage? {
-        guard !queue.isTerminating, let url = review.currentImageURL,
+        guard !queue.isTerminating, !review.currentImageIsSymbolicLink, let url = review.currentImageURL,
               let version = review.currentFileVersion else { return nil }
         return CullableImage(url: url, version: version)
     }
@@ -83,20 +83,28 @@ final class CullingState {
         }
     }
 
+    private func imageForCulling() -> CullableImage? {
+        if !queue.isTerminating, review.currentImageIsSymbolicLink {
+            toasts.show("Copy, Move and Trash are unavailable for symbolic links.", isError: true)
+            return nil
+        }
+        return cullableImage
+    }
+
     func copyCurrentImage() {
-        guard let image = cullableImage,
+        guard let image = imageForCulling(),
               let targetURL = validatedTargetFolder(for: image) else { return }
         enqueue(.copy(to: targetURL), for: image)
     }
 
     func moveCurrentImage() {
-        guard let image = cullableImage,
+        guard let image = imageForCulling(),
               let targetURL = validatedTargetFolder(for: image) else { return }
         enqueue(.move(to: targetURL), for: image)
     }
 
     func trashCurrentImage() {
-        guard let image = cullableImage else { return }
+        guard let image = imageForCulling() else { return }
         enqueue(.trash, for: image)
     }
 

@@ -7,8 +7,8 @@ public final class ExportOptions {
     public var format: ExportFormat = .jpeg { didSet { persist() } }
     public var quality: Double = 0.90 { didSet { persist() } }
     public var resizeMode: ExportResizeMode = .original { didSet { persist() } }
-    public var maxEdge: Int = 2048 { didSet { persist() } }
-    public var percent: Int = 50 { didSet { persist() } }
+    public private(set) var maxEdge: Int = 2048 { didSet { persist() } }
+    public private(set) var percent: Int = 50 { didSet { persist() } }
     public var lockAspectRatio: Bool = true {
         didSet {
             if lockAspectRatio && !oldValue { syncCustomDimensions() }
@@ -22,12 +22,21 @@ public final class ExportOptions {
     public private(set) var sourceHeight: Int = 1
     public var customWidthText: String = "1"
     public var customHeightText: String = "1"
-    public var maxEdgeText: String = "2048"
-    public var percentText: String = "50"
+    public private(set) var maxEdgeText: String = "2048"
+    public private(set) var percentText: String = "50"
 
     private let userDefaults: UserDefaults
     private var isLoadingDefaults = false
     @ObservationIgnored private var lastEditedCustomAxis: CustomAxis = .width
+
+    private static let maxEdgeRange = 1...ImageExporter.maxOutputEdge
+    private static let percentRange = 1...100
+
+    private static func parsedValue(_ text: String, in range: ClosedRange<Int>) -> Int? {
+        guard let value = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              range.contains(value) else { return nil }
+        return value
+    }
 
     private enum CustomAxis {
         case width, height
@@ -65,14 +74,10 @@ public final class ExportOptions {
             resizeMode = m
         }
         if userDefaults.object(forKey: DefaultsKey.maxEdge) != nil {
-            let v = max(16, userDefaults.integer(forKey: DefaultsKey.maxEdge))
-            maxEdge = v
-            maxEdgeText = String(v)
+            setMaxEdgePreset(userDefaults.integer(forKey: DefaultsKey.maxEdge))
         }
         if userDefaults.object(forKey: DefaultsKey.percent) != nil {
-            let p = min(max(userDefaults.integer(forKey: DefaultsKey.percent), 1), 100)
-            percent = p
-            percentText = String(p)
+            setPercentPreset(userDefaults.integer(forKey: DefaultsKey.percent))
         }
         if userDefaults.object(forKey: DefaultsKey.lockAspectRatio) != nil {
             lockAspectRatio = userDefaults.bool(forKey: DefaultsKey.lockAspectRatio)
@@ -101,34 +106,36 @@ public final class ExportOptions {
     public func configure(forWidth width: Int, height: Int) {
         sourceWidth = max(1, width)
         sourceHeight = max(1, height)
+        maxEdgeText = String(maxEdge)
+        percentText = String(percent)
         customWidthText = String(sourceWidth)
         customHeightText = String(sourceHeight)
         lastEditedCustomAxis = .width
     }
 
     public func setMaxEdgePreset(_ value: Int) {
-        let clamped = max(1, value)
+        let clamped = min(max(value, Self.maxEdgeRange.lowerBound), Self.maxEdgeRange.upperBound)
         maxEdge = clamped
         maxEdgeText = String(clamped)
     }
 
     public func updateMaxEdgeText(_ text: String) {
         maxEdgeText = text
-        if let parsed = Int(text.trimmingCharacters(in: .whitespaces)), parsed > 0 {
+        if let parsed = Self.parsedValue(text, in: Self.maxEdgeRange) {
             maxEdge = parsed
         }
     }
 
     public func setPercentPreset(_ value: Int) {
-        let clamped = min(max(value, 1), 100)
+        let clamped = min(max(value, Self.percentRange.lowerBound), Self.percentRange.upperBound)
         percent = clamped
         percentText = String(clamped)
     }
 
     public func updatePercentText(_ text: String) {
         percentText = text
-        if let parsed = Int(text.trimmingCharacters(in: .whitespaces)), parsed >= 1 {
-            percent = min(parsed, 100)
+        if let parsed = Self.parsedValue(text, in: Self.percentRange) {
+            percent = parsed
         }
     }
 
@@ -161,14 +168,14 @@ public final class ExportOptions {
         return String(max(1, value))
     }
 
-    var exportSize: ExportSize {
+    var exportSize: ExportSize? {
         switch resizeMode {
         case .original:
             return .original
         case .maxEdge:
-            return .maxEdge(maxEdge)
+            return Self.parsedValue(maxEdgeText, in: Self.maxEdgeRange).map(ExportSize.maxEdge)
         case .percent:
-            return .percent(percent)
+            return Self.parsedValue(percentText, in: Self.percentRange).map(ExportSize.percent)
         case .custom:
             let w = Int(customWidthText.trimmingCharacters(in: .whitespaces)) ?? 0
             let h = Int(customHeightText.trimmingCharacters(in: .whitespaces)) ?? 0
@@ -177,16 +184,23 @@ public final class ExportOptions {
     }
 
     public func resolvedDimensions() -> (width: Int, height: Int) {
-        exportSize.dimensions(forWidth: sourceWidth, height: sourceHeight)
+        exportSize?.dimensions(forWidth: sourceWidth, height: sourceHeight) ?? (0, 0)
     }
 
     public var isResizing: Bool {
-        let resolved = resolvedDimensions()
+        guard let exportSize else { return false }
+        let resolved = exportSize.dimensions(forWidth: sourceWidth, height: sourceHeight)
         return resolved.width != sourceWidth || resolved.height != sourceHeight
     }
 
     var validationMessage: String? {
-        let size = resolvedDimensions()
+        guard let exportSize else {
+            if resizeMode == .maxEdge {
+                return "Long edge must be a whole number between 1 and \(ImageExporter.maxOutputEdge)."
+            }
+            return "Scale must be a whole number between 1 and 100."
+        }
+        let size = exportSize.dimensions(forWidth: sourceWidth, height: sourceHeight)
         do {
             try ImageExporter.validateSize(sourceWidth: sourceWidth, sourceHeight: sourceHeight,
                                            width: size.width, height: size.height, algorithm: algorithm)

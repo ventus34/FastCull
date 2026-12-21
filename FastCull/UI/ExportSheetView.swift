@@ -41,6 +41,13 @@ struct ExportSheetView: View {
                 .font(.system(size: 12))
             }
 
+            if let error = export.errorMessage {
+                Text(error)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Divider()
 
             footer

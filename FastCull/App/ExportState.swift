@@ -10,6 +10,7 @@ final class ExportState {
 
     private(set) var sourceURL: URL?
     private(set) var isExporting = false
+    private(set) var errorMessage: String?
     let options: ExportOptions
 
     private let queue: FileOperationQueue
@@ -52,11 +53,13 @@ final class ExportState {
         }
 
         options.configure(forWidth: dimensions.width, height: dimensions.height)
+        errorMessage = nil
         sourceURL = url
     }
 
     func cancelSheet() {
         guard !isExporting else { return }
+        errorMessage = nil
         sourceURL = nil
     }
 
@@ -64,6 +67,7 @@ final class ExportState {
         guard !queue.isTerminating, let sourceURL = sourceURL, !isExporting,
               options.validationMessage == nil else { return }
 
+        errorMessage = nil
         let format = options.format
         let stem = sourceURL.deletingPathExtension().lastPathComponent
         let candidateName = "\(stem).\(format.fileExtension)"
@@ -77,14 +81,15 @@ final class ExportState {
         let directory = sourceURL.deletingLastPathComponent()
         guard let destinationURL = savePanelPicker(directory, defaultName, format.utType),
               !queue.isTerminating, !isExporting, self.sourceURL == sourceURL,
-              options.validationMessage == nil else { return }
+              options.format == format, options.validationMessage == nil,
+              let size = options.exportSize else { return }
 
         let request = ExportRequest(
             sourceURL: sourceURL,
             destinationURL: destinationURL,
             format: format,
             quality: options.quality,
-            size: options.exportSize,
+            size: size,
             algorithm: options.algorithm,
             preserveMetadata: options.preserveMetadata
         )
@@ -110,6 +115,7 @@ final class ExportState {
                 guard let self else { return }
                 await FileOperationQueue.onMainRunLoop {
                     self.isExporting = false
+                    self.errorMessage = error.localizedDescription
                     self.targets.refreshPhotoCount(affectedFolders: destinationURL.deletingLastPathComponent())
                     self.toasts.show("Save failed: \(error.localizedDescription)", isError: true)
                 }

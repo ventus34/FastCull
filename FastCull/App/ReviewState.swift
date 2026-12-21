@@ -8,6 +8,7 @@ final class ReviewState {
     private(set) var currentFolderURL: URL?
     private(set) var images: [URL] = []
     private(set) var currentIndex = 0
+    private(set) var currentImageIsSymbolicLink = false
     private var previewState: PreviewState = .empty
     private(set) var isZoomedToActualSize = false
     private(set) var isEditingJumpIndex = false
@@ -217,12 +218,14 @@ final class ReviewState {
         loadTask?.cancel()
         loadTask = nil
         guard let url = currentImageURL else {
+            currentImageIsSymbolicLink = false
             isEditingJumpIndex = false
             isZoomedToActualSize = false
             previewState = .empty
             return
         }
 
+        currentImageIsSymbolicLink = FileOperations.isSymbolicLink(at: url)
         let snapshotURLs = images
         let snapshotIndex = currentIndex
         let loader = imageLoader
