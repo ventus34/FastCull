@@ -18,6 +18,7 @@ final class ExportState {
     private let targets: TargetSlotsState
     private let toasts: ToastState
     private let savePanelPicker: SavePanelPicker
+    @ObservationIgnored private var dimensionProbeTask: Task<Void, Never>?
 
     var isShowingSheet: Bool { sourceURL != nil }
 
@@ -37,28 +38,50 @@ final class ExportState {
         self.savePanelPicker = savePanelPicker ?? Self.defaultSavePanelPicker
     }
 
-    func openSheet(for url: URL, preview: LoadedImage?) {
-        guard !queue.isTerminating, sourceURL == nil else { return }
+    func waitForSheetReady() async {
+        await dimensionProbeTask?.value
+    }
 
-        let dimensions: (width: Int, height: Int)
+    func openSheet(for url: URL, preview: LoadedImage?) {
+        guard !queue.isTerminating, sourceURL == nil, dimensionProbeTask == nil else { return }
+
         if !ImageFormat.isRAW(url), let loaded = preview {
-            dimensions = (loaded.pixelWidth, loaded.pixelHeight)
-        } else {
-            do {
-                dimensions = try ImageLoader.fullResolutionDimensions(at: url)
-            } catch {
-                toasts.show("Unable to read image size for \(url.lastPathComponent)", isError: true)
-                return
-            }
+            options.configure(forWidth: loaded.pixelWidth, height: loaded.pixelHeight)
+            errorMessage = nil
+            sourceURL = url
+            return
         }
 
-        options.configure(forWidth: dimensions.width, height: dimensions.height)
-        errorMessage = nil
-        sourceURL = url
+        dimensionProbeTask = Task { [weak self] in
+            let result: Result<(width: Int, height: Int), Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    try Task.checkCancellation()
+                    return .success(try ImageLoader.fullResolutionDimensions(at: url))
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+
+            guard let self else { return }
+            self.dimensionProbeTask = nil
+            guard !Task.isCancelled, !self.queue.isTerminating, self.sourceURL == nil else { return }
+
+            switch result {
+            case .success(let dimensions):
+                self.options.configure(forWidth: dimensions.width, height: dimensions.height)
+                self.errorMessage = nil
+                self.sourceURL = url
+            case .failure(let error):
+                if error is CancellationError { return }
+                self.toasts.show("Unable to read image size for \(url.lastPathComponent)", isError: true)
+            }
+        }
     }
 
     func cancelSheet() {
         guard !isExporting else { return }
+        dimensionProbeTask?.cancel()
+        dimensionProbeTask = nil
         errorMessage = nil
         sourceURL = nil
     }

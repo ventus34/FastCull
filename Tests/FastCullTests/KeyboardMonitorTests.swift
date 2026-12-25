@@ -115,4 +115,24 @@ struct KeyboardMonitorTests {
         #expect(slots.count == 11)
         #expect(copies == 0)
     }
+
+    @Test
+    func toggleNeighborPreviewsShortcutRespectsRepeatsAndModifiers() throws {
+        var toggles = 0
+        let monitor = KeyboardMonitor(actions: .init(
+            next: {}, previous: {}, copy: {}, move: {}, trash: {},
+            setTarget: {}, selectSlot: { _ in }, undo: {}, toggleZoom: {},
+            toggleNeighborPreviews: { toggles += 1 }, openFolder: {}
+        ))
+        let pKey = Key(characters: "p", code: 35)
+        #expect(monitor.handleKeyEvent(try event(pKey)) == nil)
+        #expect(monitor.handleKeyEvent(try event(pKey, repeating: true)) == nil)
+        #expect(toggles == 1)
+
+        for modifiers: NSEvent.ModifierFlags in [.command, .shift, .option, .control] {
+            let input = try event(pKey, modifiers: modifiers)
+            #expect(monitor.handleKeyEvent(input) === input)
+        }
+        #expect(toggles == 1)
+    }
 }

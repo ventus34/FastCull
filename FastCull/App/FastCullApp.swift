@@ -32,7 +32,7 @@ struct FastCullApp: App {
     private var appState: AppState { appDelegate.appState }
 
     var body: some Scene {
-        WindowGroup {
+        Window("FastCull", id: "main") {
             MainWindowView(appState: appState)
                 .frame(minWidth: 640, minHeight: 420)
                 .preferredColorScheme(.dark)

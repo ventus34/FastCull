@@ -180,6 +180,7 @@ public struct ExportResult: Sendable {
 
 public enum ImageExportError: LocalizedError, Sendable {
     case invalidDimensions
+    case sourceDimensionsExceeded
     case resizeMemoryLimit
     case failedToResize
     case failedToCreateDestination
@@ -191,6 +192,8 @@ public enum ImageExportError: LocalizedError, Sendable {
         switch self {
         case .invalidDimensions:
             return "Output dimensions must be between 1 and \(ImageExporter.maxOutputEdge) pixels per side"
+        case .sourceDimensionsExceeded:
+            return "Source image exceeds the maximum supported resize dimension of \(ImageExporter.maxOutputEdge) pixels per side."
         case .resizeMemoryLimit:
             return "This resize exceeds the working memory limit. Choose a smaller size or a different algorithm."
         case .failedToResize:
@@ -226,15 +229,15 @@ public enum ImageExporter {
 
         // Bound each factor before multiplying and leave room for aligned rows.
         guard outputRange.contains(sourceWidth), outputRange.contains(sourceHeight) else {
-            throw ImageExportError.resizeMemoryLimit
+            throw ImageExportError.sourceDimensionsExceeded
         }
         let sourceBytes = UInt64(4 * sourceWidth + 64) * UInt64(sourceHeight)
         let outputBytes = UInt64(4 * width + 64) * UInt64(height)
         let workingBytes: UInt64
         switch algorithm {
         case .bicubic:
-            // Double RGBA intermediate and a copy of the output image.
-            workingBytes = sourceBytes + outputBytes * 2 + UInt64(width) * UInt64(sourceHeight) * 32
+            // Float4 RGBA intermediate (16 bytes/px) and a copy of the output image.
+            workingBytes = sourceBytes + outputBytes * 2 + UInt64(width) * UInt64(sourceHeight) * 16
         case .lanczos:
             workingBytes = sourceBytes + outputBytes * 2
         case .cgHigh, .bilinear, .nearest:
@@ -473,9 +476,9 @@ public enum ImageExporter {
         return output
     }
 
-    private struct ResampleTap {
+    private struct ResampleTap: Sendable {
         let startIndex: Int
-        let weights: [Double]
+        let weights: [Float]
     }
 
     private static func catmullRomWeight(_ x: Double) -> Double {
@@ -509,19 +512,15 @@ public enum ImageExporter {
             }
 
             if abs(sum) > 1e-9 {
-                for i in weights.indices {
-                    weights[i] /= sum
-                }
+                let invSum = 1.0 / sum
+                return ResampleTap(startIndex: minIdx, weights: weights.map { Float($0 * invSum) })
             } else {
-                weights = [1.0]
-                return ResampleTap(startIndex: min(max(0, Int(center.rounded())), sourceLength - 1), weights: weights)
+                return ResampleTap(startIndex: min(max(0, Int(center.rounded())), sourceLength - 1), weights: [1.0])
             }
-
-            return ResampleTap(startIndex: minIdx, weights: weights)
         }
     }
 
-    private static func clampByte(_ value: Double) -> UInt8 {
+    private static func clampByte(_ value: Float) -> UInt8 {
         if value <= 0.0 { return 0 }
         if value >= 255.0 { return 255 }
         return UInt8(value.rounded())
@@ -574,47 +573,49 @@ public enum ImageExporter {
         let srcBytes = srcData.assumingMemoryBound(to: UInt8.self)
         let dstBytes = dstData.assumingMemoryBound(to: UInt8.self)
 
-        // Pass 1: Horizontal resample (srcW x srcH -> width x srcH) in Double precision
-        var temp = [Double](repeating: 0.0, count: width * srcH * 4)
-        for y in 0..<srcH {
-            let rowPtr = srcBytes.advanced(by: y * srcRowBytes)
-            let tempRowBase = y * width * 4
-            for x in 0..<width {
-                let tap = xTaps[x]
-                var b = 0.0, g = 0.0, r = 0.0, a = 0.0
-                for (offset, w) in tap.weights.enumerated() {
-                    let px = (tap.startIndex + offset) * 4
-                    b += Double(rowPtr[px]) * w
-                    g += Double(rowPtr[px + 1]) * w
-                    r += Double(rowPtr[px + 2]) * w
-                    a += Double(rowPtr[px + 3]) * w
+        // Pass 1: Horizontal resample (srcW x srcH -> width x srcH) in SIMD4<Float>
+        var temp = [SIMD4<Float>](repeating: .zero, count: width * srcH)
+        temp.withUnsafeMutableBufferPointer { tempBuf in
+            guard let tempBase = tempBuf.baseAddress else { return }
+            DispatchQueue.concurrentPerform(iterations: srcH) { y in
+                let rowPtr = srcBytes.advanced(by: y * srcRowBytes)
+                let tempRow = tempBase.advanced(by: y * width)
+                for x in 0..<width {
+                    let tap = xTaps[x]
+                    var acc = SIMD4<Float>.zero
+                    let weights = tap.weights
+                    let start = tap.startIndex
+                    for offset in 0..<weights.count {
+                        let px = (start + offset) * 4
+                        let pixel = SIMD4<Float>(
+                            Float(rowPtr[px]),
+                            Float(rowPtr[px + 1]),
+                            Float(rowPtr[px + 2]),
+                            Float(rowPtr[px + 3])
+                        )
+                        acc += pixel * weights[offset]
+                    }
+                    tempRow[x] = acc
                 }
-                let outIdx = tempRowBase + x * 4
-                temp[outIdx] = b
-                temp[outIdx + 1] = g
-                temp[outIdx + 2] = r
-                temp[outIdx + 3] = a
             }
-        }
 
-        // Pass 2: Vertical resample (width x srcH -> width x height)
-        for y in 0..<height {
-            let tap = yTaps[y]
-            let dstRow = dstBytes.advanced(by: y * dstRowBytes)
-            for x in 0..<width {
-                var b = 0.0, g = 0.0, r = 0.0, a = 0.0
-                for (offset, w) in tap.weights.enumerated() {
-                    let tempIdx = ((tap.startIndex + offset) * width + x) * 4
-                    b += temp[tempIdx] * w
-                    g += temp[tempIdx + 1] * w
-                    r += temp[tempIdx + 2] * w
-                    a += temp[tempIdx + 3] * w
+            // Pass 2: Vertical resample (width x srcH -> width x height)
+            DispatchQueue.concurrentPerform(iterations: height) { y in
+                let tap = yTaps[y]
+                let dstRow = dstBytes.advanced(by: y * dstRowBytes)
+                let weights = tap.weights
+                let start = tap.startIndex
+                for x in 0..<width {
+                    var acc = SIMD4<Float>.zero
+                    for offset in 0..<weights.count {
+                        acc += tempBase[(start + offset) * width + x] * weights[offset]
+                    }
+                    let dstIdx = x * 4
+                    dstRow[dstIdx] = clampByte(acc[0])
+                    dstRow[dstIdx + 1] = clampByte(acc[1])
+                    dstRow[dstIdx + 2] = clampByte(acc[2])
+                    dstRow[dstIdx + 3] = clampByte(acc[3])
                 }
-                let dstIdx = x * 4
-                dstRow[dstIdx] = clampByte(b)
-                dstRow[dstIdx + 1] = clampByte(g)
-                dstRow[dstIdx + 2] = clampByte(r)
-                dstRow[dstIdx + 3] = clampByte(a)
             }
         }
 

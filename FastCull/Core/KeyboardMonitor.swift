@@ -16,6 +16,7 @@ public final class KeyboardMonitor {
         public let selectSlot: (Int) -> Void
         public let undo: () -> Void
         public let toggleZoom: () -> Void
+        public let toggleNeighborPreviews: () -> Void
         public let openFolder: () -> Void
         public let save: () -> Void
         public let shouldIgnoreEvents: () -> Bool
@@ -34,6 +35,7 @@ public final class KeyboardMonitor {
             selectSlot: @escaping (Int) -> Void,
             undo: @escaping () -> Void,
             toggleZoom: @escaping () -> Void,
+            toggleNeighborPreviews: @escaping () -> Void = {},
             openFolder: @escaping () -> Void,
             save: @escaping () -> Void = {},
             shouldIgnoreEvents: @escaping () -> Bool = { false }
@@ -51,6 +53,7 @@ public final class KeyboardMonitor {
             self.selectSlot = selectSlot
             self.undo = undo
             self.toggleZoom = toggleZoom
+            self.toggleNeighborPreviews = toggleNeighborPreviews
             self.openFolder = openFolder
             self.save = save
             self.shouldIgnoreEvents = shouldIgnoreEvents
@@ -192,6 +195,11 @@ public final class KeyboardMonitor {
         case "z":
             if !event.isARepeat {
                 actions.toggleZoom()
+            }
+            return nil
+        case "p":
+            if !event.isARepeat {
+                actions.toggleNeighborPreviews()
             }
             return nil
         default:

@@ -23,6 +23,7 @@ Minimalist, zero-latency photo culling application for macOS 14.0+ (Sonoma / Seq
 - **Safe Save / Convert**: Export validates the entered dimensions and requires a different destination from the source image. Replacing another file is supported; export is outside the culling Undo history.
 - **Symbolic links to images**: Previews are available, while Copy, Move and Trash are disabled to protect the linked original.
 - **1:1 Pixel Zoom & Pan**: Toggle Fit-to-Window ↔ 100% with `Z` or double-click, with smooth click-and-drag panning.
+- **Previous / Next Mini Previews**: Toggle compact side previews flanking the current photo via the status bar button or `P`. Click either mini preview to jump to it.
 
 ## Keyboard Shortcuts
 
@@ -42,6 +43,7 @@ Minimalist, zero-latency photo culling application for macOS 14.0+ (Sonoma / Seq
 | `1` – `5` | Switch active target slot (prompts if empty) |
 | `Cmd + Z` | Undo last Copy, Move, or Trash |
 | `Z` / Double-click | Toggle Fit-to-Window ↔ 100% (1:1) |
+| `P` | Toggle previous / next mini previews |
 | `Cmd + O` | Open folder |
 | `Return` | Resume the last review from the start screen, when available |
 

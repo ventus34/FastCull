@@ -29,7 +29,7 @@ enum SortDirection: String, Sendable {
     }
 }
 
-struct PhotoSort: Equatable {
+struct PhotoSort: Equatable, Sendable {
     var field: SortField = .name
     var direction: SortDirection = .ascending
 
@@ -49,7 +49,7 @@ struct PhotoSort: Equatable {
             return urls.sorted { lhs, rhs in
                 let cmp = lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent)
                 return ascending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
-            }
+            }.map(\.standardizedFileURL)
         }
 
         let keys: Set<URLResourceKey> = {
@@ -64,7 +64,7 @@ struct PhotoSort: Equatable {
         let entries: [SortEntry] = urls.map { url in
             let values = keys.isEmpty ? nil : (try? url.resourceValues(forKeys: keys))
             return SortEntry(
-                url: url,
+                url: url.standardizedFileURL,
                 name: url.lastPathComponent,
                 dateModified: values?.contentModificationDate ?? .distantPast,
                 dateCreated: values?.creationDate ?? .distantPast,

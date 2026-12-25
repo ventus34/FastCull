@@ -106,7 +106,46 @@ struct MainWindowView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.45))
             }
-        } else if review.currentImageFailed {
+        } else if review.showNeighborPreviews {
+            GeometryReader { geometry in
+                let sideWidth = min(max(geometry.size.width * 0.16, 110), 220)
+                let maxThumbHeight = max(geometry.size.height * 0.55, 120)
+
+                HStack(spacing: 12) {
+                    NeighborPreviewPane(
+                        url: review.previousImageURL,
+                        image: review.previousLoadedImage,
+                        direction: .previous,
+                        width: sideWidth,
+                        maxHeight: maxThumbHeight
+                    ) {
+                        review.previousImage()
+                    }
+
+                    centerContent
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    NeighborPreviewPane(
+                        url: review.nextImageURL,
+                        image: review.nextLoadedImage,
+                        direction: .next,
+                        width: sideWidth,
+                        maxHeight: maxThumbHeight
+                    ) {
+                        review.nextImage()
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(width: geometry.size.width, height: geometry.size.height)
+            }
+        } else {
+            centerContent
+        }
+    }
+
+    @ViewBuilder
+    private var centerContent: some View {
+        if review.currentImageFailed {
             VStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 36, weight: .light))
@@ -163,7 +202,11 @@ struct MainWindowView: View {
             } else if let nsurl = item as? NSURL {
                 resolvedURL = nsurl as URL
             } else if let str = item as? String {
-                resolvedURL = URL(string: str)
+                if let url = URL(string: str), url.scheme != nil {
+                    resolvedURL = url
+                } else {
+                    resolvedURL = URL(fileURLWithPath: str)
+                }
             } else {
                 resolvedURL = nil
             }
@@ -174,5 +217,76 @@ struct MainWindowView: View {
             }
         }
         return true
+    }
+}
+
+private struct NeighborPreviewPane: View {
+    enum Direction {
+        case previous
+        case next
+
+        var label: String {
+            switch self {
+            case .previous: return "Previous"
+            case .next: return "Next"
+            }
+        }
+    }
+
+    let url: URL?
+    let image: LoadedImage?
+    let direction: Direction
+    let width: CGFloat
+    let maxHeight: CGFloat
+    let onSelect: () -> Void
+
+    var body: some View {
+        if let url {
+            Button(action: onSelect) {
+                if let image {
+                    Image(decorative: image.cgImage, scale: 1.0)
+                        .resizable()
+                        .interpolation(.medium)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: width, maxHeight: maxHeight)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+                } else {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color.white.opacity(0.04))
+                        .frame(width: width, height: min(width * 0.75, maxHeight))
+                        .overlay(
+                            Image(systemName: "photo")
+                                .font(.system(size: 18, weight: .light))
+                                .foregroundStyle(.white.opacity(0.25))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+                        )
+                }
+            }
+            .buttonStyle(NeighborPreviewButtonStyle())
+            .frame(width: width)
+            .frame(maxHeight: .infinity)
+            .help("\(direction.label): \(url.lastPathComponent)")
+            .accessibilityLabel("\(direction.label) photo: \(url.lastPathComponent)")
+        } else {
+            Color.clear
+                .frame(width: width)
+        }
+    }
+}
+
+private struct NeighborPreviewButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(RoundedRectangle(cornerRadius: 6))
+            .opacity(configuration.isPressed ? 0.98 : 0.76)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

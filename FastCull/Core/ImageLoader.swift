@@ -82,7 +82,9 @@ public struct ExifMetadata: Equatable, Sendable {
 
     public var dateText: String? {
         guard let dateTimeOriginal else { return nil }
-        return Self.displayDateFormatter().string(from: dateTimeOriginal)
+        return Self.dateFormatterLock.withLock {
+            Self.displayFormatter.string(from: dateTimeOriginal)
+        }
     }
 
     public var shutterText: String? {
@@ -177,29 +179,36 @@ public struct ExifMetadata: Equatable, Sendable {
         return String(format: "%.1fmm", value)
     }
 
-    private static func parseExifDate(_ raw: String) -> Date? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-
-        for format in ["yyyy:MM:dd HH:mm:ss", "yyyy:MM:dd HH:mm:ss.SSS", "yyyy-MM-dd HH:mm:ss"] {
+    private static let dateFormatterLock = NSLock()
+    private static let parseFormatters: [DateFormatter] = {
+        ["yyyy:MM:dd HH:mm:ss", "yyyy:MM:dd HH:mm:ss.SSS", "yyyy-MM-dd HH:mm:ss"].map { format in
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
             formatter.dateFormat = format
-            if let date = formatter.date(from: trimmed) {
-                return date
-            }
+            return formatter
         }
-        return nil
-    }
-
-    private static func displayDateFormatter() -> DateFormatter {
+    }()
+    private static let displayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
         return formatter
+    }()
+
+    private static func parseExifDate(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        return dateFormatterLock.withLock {
+            for formatter in parseFormatters {
+                if let date = formatter.date(from: trimmed) {
+                    return date
+                }
+            }
+            return nil
+        }
     }
 }
 
@@ -254,8 +263,12 @@ public final class ImageCache: @unchecked Sendable {
         return image
     }
 
+    static func estimatedByteCost(for cgImage: CGImage) -> Int {
+        max(1, cgImage.bytesPerRow * cgImage.height)
+    }
+
     public func insert(_ image: LoadedImage, for url: URL) {
-        let cost = max(1, image.pixelWidth * image.pixelHeight * 4)
+        let cost = Self.estimatedByteCost(for: image.cgImage)
         storage.setObject(CachedImageBox(image), forKey: url.standardizedFileURL as NSURL, cost: cost)
     }
 

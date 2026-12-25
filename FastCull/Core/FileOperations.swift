@@ -185,19 +185,54 @@ public actor FileOperations {
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
     }
 
+    private static let maxTransferAttempts = 64
+
     func copyRecordingUndo(sourceURL: URL, expectedVersion: PhotoFileVersion, to targetDirectory: URL) throws -> UndoAction {
-        let destination = try Self.transferDestination(for: sourceURL, in: targetDirectory)
-        try Self.requireVersion(expectedVersion, at: sourceURL)
-        try FileManager.default.copyItem(at: sourceURL, to: destination)
+        let destination = try Self.performTransfer(sourceURL: sourceURL, expectedVersion: expectedVersion, in: targetDirectory) { src, dst in
+            try FileManager.default.copyItem(at: src, to: dst)
+        }
         return .copied(sourceURL: sourceURL, destinationURL: destination, sourceVersion: expectedVersion,
                        destinationVersion: PhotoFileVersion(at: destination))
     }
 
     func moveRecordingUndo(sourceURL: URL, expectedVersion: PhotoFileVersion, to targetDirectory: URL) throws -> UndoAction {
-        let destination = try Self.transferDestination(for: sourceURL, in: targetDirectory)
-        try Self.requireVersion(expectedVersion, at: sourceURL)
-        try FileManager.default.moveItem(at: sourceURL, to: destination)
+        let destination = try Self.performTransfer(sourceURL: sourceURL, expectedVersion: expectedVersion, in: targetDirectory) { src, dst in
+            try FileManager.default.moveItem(at: src, to: dst)
+        }
         return .moved(sourceURL: sourceURL, destinationURL: destination, destinationVersion: PhotoFileVersion(at: destination))
+    }
+
+    private static func performTransfer(
+        sourceURL: URL,
+        expectedVersion: PhotoFileVersion,
+        in targetDirectory: URL,
+        operation: (URL, URL) throws -> Void
+    ) throws -> URL {
+        var attempt = 0
+        while true {
+            let destination = try transferDestination(for: sourceURL, in: targetDirectory)
+            try requireVersion(expectedVersion, at: sourceURL)
+            do {
+                try operation(sourceURL, destination)
+                return destination
+            } catch {
+                attempt += 1
+                guard attempt < maxTransferAttempts, isFileExistsError(error) else {
+                    throw error
+                }
+            }
+        }
+    }
+
+    private static func isFileExistsError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileWriteFileExists.rawValue {
+            return true
+        }
+        if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(EEXIST) {
+            return true
+        }
+        return false
     }
 
     func trashRecordingUndo(sourceURL: URL, expectedVersion: PhotoFileVersion) throws -> UndoAction? {

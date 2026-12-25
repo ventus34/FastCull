@@ -232,6 +232,23 @@ struct StatusBarView: View {
             .disabled(!canZoom)
             .help("Toggle Fit / 100% Zoom (Z or double-click)")
 
+            Button {
+                review.toggleNeighborPreviews()
+            } label: {
+                Image(systemName: "rectangle.split.3x1")
+                    .font(.system(size: 10, weight: review.showNeighborPreviews ? .semibold : .medium))
+                    .foregroundStyle(review.showNeighborPreviews ? .black : .white.opacity(0.85))
+                    .frame(width: iconWidth, height: 18)
+                    .background(
+                        review.showNeighborPreviews ? Color.white.opacity(0.9) : Color.white.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 4)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Previous / Next Previews (P)")
+            .accessibilityLabel("Toggle Previous and Next Previews")
+            .accessibilityValue(review.showNeighborPreviews ? "On" : "Off")
+
             iconButton(
                 systemName: "doc.on.doc",
                 width: iconWidth,

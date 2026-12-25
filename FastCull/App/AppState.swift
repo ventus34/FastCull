@@ -84,6 +84,7 @@ final class AppState {
                 selectSlot: { [weak targets] slot in targets?.selectSlot(slot) },
                 undo: { [weak culling] in culling?.undo() },
                 toggleZoom: { [weak review] in review?.toggleZoom() },
+                toggleNeighborPreviews: { [weak review] in review?.toggleNeighborPreviews() },
                 openFolder: { [weak review] in review?.openFolderPicker() },
                 save: { [weak self] in self?.openExportSheet() },
                 shouldIgnoreEvents: { [weak review, weak export] in

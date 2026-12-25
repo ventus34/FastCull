@@ -4,19 +4,19 @@ import Observation
 @Observable
 @MainActor
 public final class ExportOptions {
-    public var format: ExportFormat = .jpeg { didSet { persist() } }
-    public var quality: Double = 0.90 { didSet { persist() } }
-    public var resizeMode: ExportResizeMode = .original { didSet { persist() } }
-    public private(set) var maxEdge: Int = 2048 { didSet { persist() } }
-    public private(set) var percent: Int = 50 { didSet { persist() } }
+    public var format: ExportFormat = .jpeg { didSet { persist(format.rawValue, forKey: DefaultsKey.format) } }
+    public var quality: Double = 0.90 { didSet { persist(quality, forKey: DefaultsKey.quality) } }
+    public var resizeMode: ExportResizeMode = .original { didSet { persist(resizeMode.rawValue, forKey: DefaultsKey.resizeMode) } }
+    public private(set) var maxEdge: Int = 2048 { didSet { persist(maxEdge, forKey: DefaultsKey.maxEdge) } }
+    public private(set) var percent: Int = 50 { didSet { persist(percent, forKey: DefaultsKey.percent) } }
     public var lockAspectRatio: Bool = true {
         didSet {
             if lockAspectRatio && !oldValue { syncCustomDimensions() }
-            persist()
+            persist(lockAspectRatio, forKey: DefaultsKey.lockAspectRatio)
         }
     }
-    public var algorithm: DownsamplingAlgorithm = .lanczos { didSet { persist() } }
-    public var preserveMetadata: Bool = true { didSet { persist() } }
+    public var algorithm: DownsamplingAlgorithm = .lanczos { didSet { persist(algorithm.rawValue, forKey: DefaultsKey.algorithm) } }
+    public var preserveMetadata: Bool = true { didSet { persist(preserveMetadata, forKey: DefaultsKey.preserveMetadata) } }
 
     public private(set) var sourceWidth: Int = 1
     public private(set) var sourceHeight: Int = 1
@@ -91,16 +91,9 @@ public final class ExportOptions {
         }
     }
 
-    private func persist() {
+    private func persist(_ value: Any, forKey key: String) {
         guard !isLoadingDefaults else { return }
-        userDefaults.set(format.rawValue, forKey: DefaultsKey.format)
-        userDefaults.set(quality, forKey: DefaultsKey.quality)
-        userDefaults.set(resizeMode.rawValue, forKey: DefaultsKey.resizeMode)
-        userDefaults.set(maxEdge, forKey: DefaultsKey.maxEdge)
-        userDefaults.set(percent, forKey: DefaultsKey.percent)
-        userDefaults.set(lockAspectRatio, forKey: DefaultsKey.lockAspectRatio)
-        userDefaults.set(algorithm.rawValue, forKey: DefaultsKey.algorithm)
-        userDefaults.set(preserveMetadata, forKey: DefaultsKey.preserveMetadata)
+        userDefaults.set(value, forKey: key)
     }
 
     public func configure(forWidth width: Int, height: Int) {

@@ -317,7 +317,9 @@ final class ImageExporterTests {
             return destination
         })
         state.review.openFolder(tempDir)
+        await state.review.waitForFolderLoad()
         state.openExportSheet()
+        await state.export.waitForSheetReady()
         state.export.options.format = .png
         state.export.options.resizeMode = .percent
         for text in ["0", "", "abc", "150"] {
@@ -355,7 +357,9 @@ final class ImageExporterTests {
         })
         options = state.export.options
         state.review.openFolder(tempDir)
+        await state.review.waitForFolderLoad()
         state.openExportSheet()
+        await state.export.waitForSheetReady()
         state.export.options.format = .png
         state.export.options.resizeMode = .percent
         state.export.options.setPercentPreset(50)
@@ -407,7 +411,9 @@ final class ImageExporterTests {
         var destination = source
         let state = AppState(userDefaults: defaults, savePanelPicker: { _, _, _ in destination })
         state.review.openFolder(tempDir)
+        await state.review.waitForFolderLoad()
         state.openExportSheet()
+        await state.export.waitForSheetReady()
         state.export.options.format = .png
         state.export.options.resizeMode = .percent
         state.export.options.setPercentPreset(50)
@@ -466,6 +472,28 @@ final class ImageExporterTests {
         }
     }
 
+    @Test
+    func validateSizeReportsOversizedSourceDistinctly() {
+        #expect(throws: ImageExportError.sourceDimensionsExceeded) {
+            try ImageExporter.validateSize(
+                sourceWidth: ImageExporter.maxOutputEdge + 1,
+                sourceHeight: 1000,
+                width: 1000,
+                height: 100,
+                algorithm: .lanczos
+            )
+        }
+        #expect(throws: ImageExportError.sourceDimensionsExceeded) {
+            try ImageExporter.validateSize(
+                sourceWidth: 1000,
+                sourceHeight: ImageExporter.maxOutputEdge + 1,
+                width: 100,
+                height: 1000,
+                algorithm: .bicubic
+            )
+        }
+    }
+
     @Test(arguments: [false, true])
     @MainActor
     func exportRefreshesReviewAndCachedPreview(overwrite: Bool) async throws {
@@ -481,7 +509,9 @@ final class ImageExporterTests {
         }
         let state = AppState(userDefaults: defaults, savePanelPicker: { _, _, _ in destination })
         state.review.openFolder(tempDir)
+        await state.review.waitForFolderLoad()
         state.openExportSheet()
+        await state.export.waitForSheetReady()
         state.export.options.format = .png
         if overwrite {
             state.review.nextImage()
@@ -520,7 +550,9 @@ final class ImageExporterTests {
             savePanelPicker: { _, _, _ in destURL }
         )
         state.review.openFolder(tempDir)
+        await state.review.waitForFolderLoad()
         state.openExportSheet()
+        await state.export.waitForSheetReady()
         #expect(state.export.isShowingSheet)
 
         state.export.options.format = .jpeg
@@ -558,6 +590,7 @@ final class ImageExporterTests {
 
         let state = AppState(userDefaults: defaults, savePanelPicker: { _, _, _ in destination })
         state.review.openFolder(tempDir)
+        await state.review.waitForFolderLoad()
         for _ in 0..<100 where state.review.currentLoadedImageURL != source.standardizedFileURL {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -566,6 +599,7 @@ final class ImageExporterTests {
         try #require(state.review.currentLoadedImage?.pixelWidth == 1024)
 
         state.openExportSheet()
+        await state.export.waitForSheetReady()
         #expect(state.export.options.sourceWidth == 1104)
         #expect(state.export.options.sourceHeight == 80)
         state.export.options.format = .png

@@ -33,7 +33,7 @@ final class AppStateTests {
     }
 
     @Test
-    func folderLoadingNaturalSortNonRecursiveAndIgnoresHidden() throws {
+    func folderLoadingNaturalSortNonRecursiveAndIgnoresHidden() async throws {
         try writeDummyPNG(named: "img10.png", in: sourceDir)
         try writeDummyPNG(named: "img2.png", in: sourceDir)
         try writeDummyPNG(named: "img1.png", in: sourceDir)
@@ -46,19 +46,21 @@ final class AppStateTests {
 
         let state = AppState(userDefaults: userDefaults)
         state.review.openFolder(sourceDir)
+        await state.review.waitForFolderLoad()
 
         #expect(state.review.images.map(\.lastPathComponent) == ["img1.png", "img2.png", "img10.png"])
         #expect(state.review.currentIndex == 0)
     }
 
     @Test
-    func droppedImageOpensParentFolderAtDroppedImage() throws {
+    func droppedImageOpensParentFolderAtDroppedImage() async throws {
         try writeDummyPNG(named: "a.png", in: sourceDir)
         let target = try writeDummyPNG(named: "b.png", in: sourceDir)
         try writeDummyPNG(named: "c.png", in: sourceDir)
 
         let state = AppState(userDefaults: userDefaults)
         state.review.handleDroppedURL(target)
+        await state.review.waitForFolderLoad()
 
         #expect(state.review.currentFolderURL == sourceDir.standardizedFileURL)
         #expect(state.review.currentIndex == 1)
@@ -66,11 +68,12 @@ final class AppStateTests {
     }
 
     @Test
-    func resumePrefersSavedFilenameAndPickerStartsAtTheBeginning() throws {
+    func resumePrefersSavedFilenameAndPickerStartsAtTheBeginning() async throws {
         try writeDummyPNG(named: "b.png", in: sourceDir)
         let lastViewed = try writeDummyPNG(named: "c.png", in: sourceDir)
         let state = AppState(userDefaults: userDefaults)
         state.review.openFolder(sourceDir)
+        await state.review.waitForFolderLoad()
         state.review.nextImage()
         let first = try writeDummyPNG(named: "a.png", in: sourceDir)
 
@@ -78,21 +81,24 @@ final class AppStateTests {
         #expect(restored.review.currentFolderURL == nil)
         #expect(restored.review.resumeFolderURL == sourceDir.standardizedFileURL)
         restored.resumeLastReview()
+        await restored.review.waitForFolderLoad()
         #expect(restored.review.currentImageURL == lastViewed.standardizedFileURL)
         #expect(restored.review.currentIndex == 2)
 
         restored.review.openFolderPicker()
+        await restored.review.waitForFolderLoad()
         #expect(restored.review.currentImageURL == first.standardizedFileURL)
     }
 
     @Test(arguments: [false, true])
-    func resumeMissingImageUsesSortedPosition(clampToLast: Bool) throws {
+    func resumeMissingImageUsesSortedPosition(clampToLast: Bool) async throws {
         let first = try writeDummyPNG(named: "a.png", in: sourceDir)
         let second = try writeDummyPNG(named: "b.png", in: sourceDir)
         let lastViewed = try writeDummyPNG(named: "c.png", in: sourceDir)
         try writeDummyPNG(named: "d.png", in: sourceDir)
         let state = AppState(userDefaults: userDefaults)
         state.review.handleDroppedURL(lastViewed)
+        await state.review.waitForFolderLoad()
         state.review.toggleSortDirection()
         #expect(state.review.currentIndex == 1)
 
@@ -104,30 +110,35 @@ final class AppStateTests {
 
         let restored = AppState(userDefaults: userDefaults)
         restored.resumeLastReview()
+        await restored.review.waitForFolderLoad()
         #expect(restored.review.currentImageURL == (clampToLast ? first : second).standardizedFileURL)
     }
 
     @Test
-    func resumeCanRetryAnUnavailableFolderAndClearsAnEmptyFolder() throws {
+    func resumeCanRetryAnUnavailableFolderAndClearsAnEmptyFolder() async throws {
         let photo = try writeDummyPNG(named: "a.png", in: sourceDir)
         let state = AppState(userDefaults: userDefaults)
         state.review.openFolder(sourceDir)
+        await state.review.waitForFolderLoad()
 
         let relocated = tempDir.appendingPathComponent("Relocated", isDirectory: true)
         try FileManager.default.moveItem(at: sourceDir, to: relocated)
         let restored = AppState(userDefaults: userDefaults)
         restored.resumeLastReview()
+        await restored.review.waitForFolderLoad()
         #expect(restored.review.currentFolderURL == nil)
         #expect(restored.toasts.message?.isError == true)
         #expect(restored.review.resumeFolderURL == sourceDir.standardizedFileURL)
 
         try FileManager.default.moveItem(at: relocated, to: sourceDir)
         restored.resumeLastReview()
+        await restored.review.waitForFolderLoad()
         #expect(restored.review.currentImageURL == photo.standardizedFileURL)
 
         try FileManager.default.removeItem(at: photo)
         let empty = AppState(userDefaults: userDefaults)
         empty.resumeLastReview()
+        await empty.review.waitForFolderLoad()
         #expect(empty.review.isEmptyFolder)
         #expect(empty.review.resumeFolderURL == nil)
         #expect(AppState(userDefaults: userDefaults).review.resumeFolderURL == nil)
@@ -367,6 +378,7 @@ final class AppStateTests {
         for name in names {
             let link = sourceDir.appendingPathComponent(name)
             state.review.openFolder(sourceDir, selecting: link)
+            await state.review.waitForFolderLoad()
             #expect(state.review.currentImageURL?.lastPathComponent == name)
             #expect(state.review.currentImageIsSymbolicLink)
             for _ in 0..<150 where state.review.currentPreview == nil && !state.review.currentImageFailed {
@@ -388,6 +400,7 @@ final class AppStateTests {
         let broken = sourceDir.appendingPathComponent("broken.png")
         try fm.createSymbolicLink(at: broken, withDestinationURL: temporaryImage)
         state.review.openFolder(sourceDir, selecting: broken)
+        await state.review.waitForFolderLoad()
         try #require(state.review.currentImageURL?.lastPathComponent == "broken.png")
         try fm.removeItem(at: temporaryImage)
         state.review.reloadCurrentPreview()
@@ -406,6 +419,7 @@ final class AppStateTests {
         #expect(try Data(contentsOf: image) == bytes)
         #expect(try fm.contentsOfDirectory(atPath: targetDir.path).isEmpty)
         state.review.openFolder(sourceDir, selecting: image)
+        await state.review.waitForFolderLoad()
         #expect(!state.review.currentImageIsSymbolicLink)
         for _ in 0..<150 where !state.culling.canCullCurrentImage {
             try await Task.sleep(for: .milliseconds(10))
@@ -415,6 +429,7 @@ final class AppStateTests {
         let folderLink = tempDir.appendingPathComponent("source-link", isDirectory: true)
         try fm.createSymbolicLink(at: folderLink, withDestinationURL: sourceDir)
         state.review.openFolder(folderLink)
+        await state.review.waitForFolderLoad()
         let index = try #require(state.review.images.firstIndex(where: { $0.lastPathComponent == image.lastPathComponent }))
         state.review.jumpToImage(number: index + 1)
         #expect(!state.review.currentImageIsSymbolicLink)
@@ -440,6 +455,7 @@ final class AppStateTests {
         }
         let state = AppState(fileOperations: ops, userDefaults: userDefaults)
         state.review.openFolder(sourceDir)
+        await state.review.waitForFolderLoad()
 
         for _ in 0..<50 where !state.review.currentImageFailed {
             try await Task.sleep(nanoseconds: 20_000_000)
@@ -468,6 +484,7 @@ final class AppStateTests {
         }
         let state = AppState(fileOperations: ops, userDefaults: userDefaults, folderPicker: { _, _ in self.targetDir })
         state.review.openFolder(sourceDir)
+        await state.review.waitForFolderLoad()
         state.targets.setTargetFolder(for: 1)
 
         for _ in 0..<50 where state.review.currentLoadedImageURL != first.standardizedFileURL {
@@ -511,6 +528,7 @@ final class AppStateTests {
 
         let state = AppState(userDefaults: userDefaults)
         state.review.openFolder(sourceDir)
+        await state.review.waitForFolderLoad()
 
         for _ in 0..<50 where state.review.currentLoadedImageURL != first.standardizedFileURL {
             try await Task.sleep(nanoseconds: 20_000_000)
@@ -522,7 +540,7 @@ final class AppStateTests {
     }
 
     @Test
-    func sortByNameSizeDateModifiedAndType() throws {
+    func sortByNameSizeDateModifiedAndType() async throws {
         let smallJPG = sourceDir.appendingPathComponent("b_small.jpg")
         let mediumPNG = sourceDir.appendingPathComponent("a_medium.png")
         let largeTIFF = sourceDir.appendingPathComponent("c_large.tiff")
@@ -547,6 +565,7 @@ final class AppStateTests {
 
         let state = AppState(userDefaults: userDefaults)
         state.review.openFolder(sourceDir)
+        await state.review.waitForFolderLoad()
 
         // Default: Name ascending
         #expect(state.review.images.map(\.lastPathComponent) == ["a_medium.png", "b_small.jpg", "c_large.tiff"])
@@ -575,13 +594,14 @@ final class AppStateTests {
     }
 
     @Test
-    func resortingPreservesCurrentViewedImage() throws {
+    func resortingPreservesCurrentViewedImage() async throws {
         let img1 = try writeDummyPNG(named: "a.png", in: sourceDir)
         let img2 = try writeDummyPNG(named: "b.png", in: sourceDir)
         let img3 = try writeDummyPNG(named: "c.png", in: sourceDir)
 
         let state = AppState(userDefaults: userDefaults)
         state.review.openFolder(sourceDir)
+        await state.review.waitForFolderLoad()
         state.review.nextImage()
         #expect(state.review.currentIndex == 1)
         #expect(state.review.currentImageURL == img2.standardizedFileURL)
@@ -611,7 +631,7 @@ final class AppStateTests {
     }
 
     @Test
-    func pageUpDownAndFirstLastNavigation() throws {
+    func pageUpDownAndFirstLastNavigation() async throws {
         let sampleURL = try writeDummyPNG(named: "img_001.png", in: sourceDir)
         let sampleData = try Data(contentsOf: sampleURL)
         for idx in 2...250 {
@@ -621,6 +641,7 @@ final class AppStateTests {
 
         let state = AppState(userDefaults: userDefaults)
         state.review.openFolder(sourceDir)
+        await state.review.waitForFolderLoad()
         #expect(state.review.images.count == 250)
         #expect(state.review.currentIndex == 0)
 
@@ -659,13 +680,14 @@ final class AppStateTests {
     }
 
     @Test
-    func jumpToImageAndInlineCommitParsing() throws {
+    func jumpToImageAndInlineCommitParsing() async throws {
         for idx in 1...50 {
             try Data().write(to: sourceDir.appendingPathComponent(String(format: "p_%02d.jpg", idx)))
         }
 
         let state = AppState(userDefaults: userDefaults)
         state.review.openFolder(sourceDir)
+        await state.review.waitForFolderLoad()
 
         state.review.beginJumpIndexEditing()
         #expect(state.review.isEditingJumpIndex)
@@ -766,6 +788,7 @@ final class AppStateTests {
         try await expectTargetCount(.ready(2), in: state.targets)
         let afterMove = AppState(userDefaults: userDefaults)
         afterMove.resumeLastReview()
+        await afterMove.review.waitForFolderLoad()
         #expect(afterMove.review.currentImageURL == third.standardizedFileURL)
 
         state.culling.undo()
@@ -773,6 +796,7 @@ final class AppStateTests {
         try await expectTargetCount(.ready(1), in: state.targets)
         let afterUndo = AppState(userDefaults: userDefaults)
         afterUndo.resumeLastReview()
+        await afterUndo.review.waitForFolderLoad()
         #expect(afterUndo.review.currentImageURL == second.standardizedFileURL)
 
         state.culling.undo()
@@ -890,6 +914,7 @@ final class AppStateTests {
             try FileManager.default.removeItem(at: targetDir)
         }
         state.review.openFolder(otherFolder)
+        await state.review.waitForFolderLoad()
         gate.finish()
         await state.fileOperations.waitUntilIdle()
 
@@ -912,6 +937,7 @@ final class AppStateTests {
         defer { gate.finish() }
         state.culling.moveCurrentImage()
         state.review.openFolder(openDestination ? targetDir : sourceDir)
+        await state.review.waitForFolderLoad()
         #expect(state.review.images == (openDestination ? [] : [original.standardizedFileURL]))
         gate.finish()
         await state.fileOperations.waitUntilIdle()
@@ -959,10 +985,12 @@ final class AppStateTests {
         try #require(state.culling.canUndo)
 
         state.review.openFolder(tempDir.appendingPathComponent("Missing"))
+        await state.review.waitForFolderLoad()
         #expect(state.review.currentFolderURL == sourceDir.standardizedFileURL)
         #expect(state.culling.canUndo)
 
         state.review.openFolder(targetDir)
+        await state.review.waitForFolderLoad()
         #expect(state.review.currentFolderURL == targetDir.standardizedFileURL)
         #expect(state.culling.undoStack.isEmpty)
     }
@@ -1000,7 +1028,98 @@ final class AppStateTests {
         #expect(FileManager.default.fileExists(atPath: second.path))
     }
 
+    @Test
+    func neighborPreviewsTogglePersistsAndLoadsAdjacentImages() async throws {
+        let first = try writeDummyPNG(named: "1.png", in: sourceDir)
+        let second = try writeDummyPNG(named: "2.png", in: sourceDir)
+        let third = try writeDummyPNG(named: "3.png", in: sourceDir)
+
+        let state = AppState(userDefaults: userDefaults)
+        #expect(!state.review.showNeighborPreviews)
+        state.review.openFolder(sourceDir)
+        await state.review.waitForFolderLoad()
+        #expect(state.review.previousLoadedImage == nil)
+        #expect(state.review.nextLoadedImage == nil)
+
+        state.review.toggleNeighborPreviews()
+        #expect(state.review.showNeighborPreviews)
+        #expect(AppState(userDefaults: userDefaults).review.showNeighborPreviews)
+
+        // First photo: no previous, next is 2.png
+        #expect(state.review.previousImageURL == nil)
+        #expect(state.review.nextImageURL == second.standardizedFileURL)
+        try await expectNeighborPreviews(previous: nil, next: second.standardizedFileURL, in: state.review)
+
+        // Middle photo: previous is 1.png, next is 3.png
+        state.review.nextImage()
+        #expect(state.review.previousImageURL == first.standardizedFileURL)
+        #expect(state.review.nextImageURL == third.standardizedFileURL)
+        try await expectNeighborPreviews(previous: first.standardizedFileURL, next: third.standardizedFileURL, in: state.review)
+
+        // Last photo: previous is 2.png, no next
+        state.review.nextImage()
+        #expect(state.review.previousImageURL == second.standardizedFileURL)
+        #expect(state.review.nextImageURL == nil)
+        try await expectNeighborPreviews(previous: second.standardizedFileURL, next: nil, in: state.review)
+
+        // Toggling off clears loaded neighbor previews and persists
+        state.review.toggleNeighborPreviews()
+        #expect(!state.review.showNeighborPreviews)
+        #expect(!AppState(userDefaults: userDefaults).review.showNeighborPreviews)
+        #expect(state.review.previousLoadedImage == nil)
+        #expect(state.review.nextLoadedImage == nil)
+    }
+
+    @Test
+    func neighborPreviewsUpdateAfterResort() async throws {
+        let first = try writeDummyPNG(named: "a.png", in: sourceDir)
+        let second = try writeDummyPNG(named: "b.png", in: sourceDir)
+        let third = try writeDummyPNG(named: "c.png", in: sourceDir)
+
+        let state = AppState(userDefaults: userDefaults)
+        state.review.toggleNeighborPreviews()
+        state.review.openFolder(sourceDir)
+        await state.review.waitForFolderLoad()
+        state.review.nextImage()
+        #expect(state.review.currentImageURL == second.standardizedFileURL)
+        try await expectNeighborPreviews(previous: first.standardizedFileURL, next: third.standardizedFileURL, in: state.review)
+
+        state.review.toggleSortDirection()
+        #expect(state.review.currentImageURL == second.standardizedFileURL)
+        #expect(state.review.previousImageURL == third.standardizedFileURL)
+        #expect(state.review.nextImageURL == first.standardizedFileURL)
+        try await expectNeighborPreviews(previous: third.standardizedFileURL, next: first.standardizedFileURL, in: state.review)
+    }
+
+    @Test
+    func rapidFolderOpenCancelsStaleLoadAndShowsLatestFolder() async throws {
+        for idx in 1...100 {
+            try Data().write(to: sourceDir.appendingPathComponent(String(format: "s_%03d.png", idx)))
+        }
+        let latest = try writeDummyPNG(named: "latest.png", in: targetDir)
+
+        let state = AppState(userDefaults: userDefaults)
+        state.review.openFolder(sourceDir)
+        state.review.openFolder(targetDir)
+        await state.review.waitForFolderLoad()
+
+        #expect(state.review.currentFolderURL == targetDir.standardizedFileURL)
+        #expect(state.review.images == [latest.standardizedFileURL])
+    }
+
     // MARK: - Helpers
+
+    private func expectNeighborPreviews(previous: URL?, next: URL?, in review: ReviewState) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(3)
+        while (review.previousLoadedImageURL != previous || review.nextLoadedImageURL != next), clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(review.previousLoadedImageURL == previous)
+        try #require(review.nextLoadedImageURL == next)
+        #expect((review.previousLoadedImage != nil) == (previous != nil))
+        #expect((review.nextLoadedImage != nil) == (next != nil))
+    }
 
     private func expectTargetCount(_ expected: TargetPhotoCount, in targets: TargetSlotsState) async throws {
         let clock = ContinuousClock()
@@ -1013,6 +1132,7 @@ final class AppStateTests {
 
     private func openFolderWithCachedPreviews(_ state: AppState) async throws {
         state.review.openFolder(sourceDir)
+        await state.review.waitForFolderLoad()
         for url in state.review.images {
             state.review.imageLoader.cache.insert(try ImageLoader.decodeImage(at: url), for: url)
         }

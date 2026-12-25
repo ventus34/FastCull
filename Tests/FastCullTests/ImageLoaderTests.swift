@@ -179,6 +179,33 @@ final class ImageLoaderTests {
         #expect(loader.cachedImage(for: urls[5]) == nil)
     }
 
+    @Test
+    func cacheCostReflectsBitDepthAndBytesPerRow() throws {
+        let width = 10
+        let height = 6
+        let cs = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+
+        let img8 = makeSolidCGImage(width: width, height: height, r: 10, g: 20, b: 30, colorSpace: cs)
+        #expect(ImageCache.estimatedByteCost(for: img8) == width * height * 4)
+
+        let bytes16 = Data(repeating: 0, count: width * height * 8)
+        let provider16 = try #require(CGDataProvider(data: bytes16 as CFData))
+        let img16 = try #require(CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 16,
+            bitsPerPixel: 64,
+            bytesPerRow: width * 8,
+            space: cs,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder16Little.rawValue),
+            provider: provider16,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ))
+        #expect(ImageCache.estimatedByteCost(for: img16) == width * height * 8)
+    }
+
     // MARK: - Helpers
 
     private func makeSolidCGImage(

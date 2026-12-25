@@ -12,6 +12,7 @@ final class ReviewState {
     private var previewState: PreviewState = .empty
     private(set) var isZoomedToActualSize = false
     private(set) var isEditingJumpIndex = false
+    private(set) var showNeighborPreviews = false
     var isDropTargeted = false
     private(set) var sort = PhotoSort()
     private(set) var folderSessionID = UUID()
@@ -21,13 +22,20 @@ final class ReviewState {
     private let folderPicker: FolderPicker
     private let toasts: ToastState
     private var reviewPosition: ReviewPosition?
+    private var previousPreview: DisplayedPreview?
+    private var nextPreview: DisplayedPreview?
+    @ObservationIgnored private var folderLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var folderLoadGeneration: UInt64 = 0
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var previousLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var nextLoadTask: Task<Void, Never>?
     @ObservationIgnored var onFolderSessionChanged: (() -> Void)?
 
     private enum DefaultsKey {
         static let sortField = "FastCull.sortField"
         static let sortDirection = "FastCull.sortDirection"
         static let reviewPosition = "FastCull.reviewPosition"
+        static let showNeighborPreviews = "FastCull.showNeighborPreviews"
     }
 
     private struct ReviewPosition: Codable, Equatable {
@@ -61,8 +69,34 @@ final class ReviewState {
         return images[currentIndex]
     }
 
+    var previousImageURL: URL? {
+        guard currentIndex > 0, images.indices.contains(currentIndex - 1) else { return nil }
+        return images[currentIndex - 1]
+    }
+
+    var nextImageURL: URL? {
+        guard images.indices.contains(currentIndex + 1) else { return nil }
+        return images[currentIndex + 1]
+    }
+
     var currentLoadedImage: LoadedImage? { previewState.displayed?.image }
     var currentLoadedImageURL: URL? { previewState.displayed?.url }
+
+    var previousLoadedImage: LoadedImage? {
+        previousPreview?.url == previousImageURL ? previousPreview?.image : nil
+    }
+
+    var previousLoadedImageURL: URL? {
+        previousPreview?.url == previousImageURL ? previousPreview?.url : nil
+    }
+
+    var nextLoadedImage: LoadedImage? {
+        nextPreview?.url == nextImageURL ? nextPreview?.image : nil
+    }
+
+    var nextLoadedImageURL: URL? {
+        nextPreview?.url == nextImageURL ? nextPreview?.url : nil
+    }
 
     var currentPreview: LoadedImage? {
         guard let displayed = previewState.displayed, displayed.url == currentImageURL else { return nil }
@@ -99,6 +133,7 @@ final class ReviewState {
         self.folderPicker = folderPicker
         self.toasts = toasts
         loadPersistedSort()
+        showNeighborPreviews = userDefaults.bool(forKey: DefaultsKey.showNeighborPreviews)
         if let data = userDefaults.data(forKey: DefaultsKey.reviewPosition),
            let position = try? JSONDecoder().decode(ReviewPosition.self, from: data), position.folderURL.isFileURL {
             reviewPosition = position
@@ -173,42 +208,72 @@ final class ReviewState {
         )
     }
 
+    func waitForFolderLoad() async {
+        await folderLoadTask?.value
+    }
+
     private func openFolder(_ folderURL: URL, selecting targetImageURL: URL?, fallbackIndex: Int) {
+        folderLoadTask?.cancel()
+        folderLoadGeneration &+= 1
+        let generation = folderLoadGeneration
         let standardizedFolder = folderURL.standardizedFileURL
+        let currentSort = sort
+        let target = targetImageURL?.standardizedFileURL
 
-        let contents: [URL]
-        do {
-            contents = try ImageFormat.files(
-                in: standardizedFolder,
-                includingProperties: [
-                    .fileSizeKey,
-                    .contentModificationDateKey,
-                    .creationDateKey
-                ]
-            )
-        } catch {
-            toasts.show("Failed to open folder: \(error.localizedDescription)", isError: true)
-            return
+        folderLoadTask = Task { [weak self] in
+            let sortedResult: Result<[URL], Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    try Task.checkCancellation()
+                    let contents = try ImageFormat.files(
+                        in: standardizedFolder,
+                        includingProperties: [
+                            .fileSizeKey,
+                            .contentModificationDateKey,
+                            .creationDateKey
+                        ]
+                    )
+                    try Task.checkCancellation()
+                    return .success(currentSort.sorted(contents))
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+
+            guard !Task.isCancelled, let self, self.folderLoadGeneration == generation else { return }
+            defer {
+                if self.folderLoadGeneration == generation {
+                    self.folderLoadTask = nil
+                }
+            }
+
+            let sorted: [URL]
+            switch sortedResult {
+            case .success(let urls):
+                sorted = urls
+            case .failure(let error):
+                if error is CancellationError { return }
+                self.toasts.show("Failed to open folder: \(error.localizedDescription)", isError: true)
+                return
+            }
+
+            self.folderSessionID = UUID()
+            self.onFolderSessionChanged?()
+            self.isEditingJumpIndex = false
+            self.previewState = .empty
+            self.clearNeighborPreviews()
+            self.currentFolderURL = standardizedFolder
+            self.images = sorted
+
+            if let target,
+               let matchIndex = sorted.firstIndex(where: { $0 == target || $0.path == target.path }) {
+                self.currentIndex = matchIndex
+            } else {
+                self.currentIndex = self.clampedIndex(fallbackIndex)
+            }
+
+            self.imageLoader.clearCacheSync()
+            self.loadCurrentImage()
         }
-
-        let sorted = sort.sorted(contents.map { $0.standardizedFileURL })
-
-        folderSessionID = UUID()
-        onFolderSessionChanged?()
-        isEditingJumpIndex = false
-        previewState = .empty
-        currentFolderURL = standardizedFolder
-        images = sorted
-
-        if let target = targetImageURL?.standardizedFileURL,
-           let matchIndex = sorted.firstIndex(where: { $0 == target || $0.path == target.path }) {
-            currentIndex = matchIndex
-        } else {
-            currentIndex = clampedIndex(fallbackIndex)
-        }
-
-        imageLoader.clearCacheSync()
-        loadCurrentImage()
     }
 
     // MARK: - Image Loading & Preloading
@@ -222,6 +287,7 @@ final class ReviewState {
             isEditingJumpIndex = false
             isZoomedToActualSize = false
             previewState = .empty
+            clearNeighborPreviews()
             return
         }
 
@@ -229,6 +295,8 @@ final class ReviewState {
         let snapshotURLs = images
         let snapshotIndex = currentIndex
         let loader = imageLoader
+
+        loadNeighborPreviews()
 
         if let cached = loader.cachedImage(for: url) {
             showPreview(cached, at: url)
@@ -265,6 +333,68 @@ final class ReviewState {
         previewState = .loaded(DisplayedPreview(url: url, image: image))
     }
 
+    private func clearNeighborPreviews() {
+        previousLoadTask?.cancel()
+        previousLoadTask = nil
+        nextLoadTask?.cancel()
+        nextLoadTask = nil
+        previousPreview = nil
+        nextPreview = nil
+    }
+
+    private func loadNeighborPreviews() {
+        previousLoadTask?.cancel()
+        previousLoadTask = nil
+        nextLoadTask?.cancel()
+        nextLoadTask = nil
+
+        guard showNeighborPreviews else {
+            previousPreview = nil
+            nextPreview = nil
+            return
+        }
+
+        let loader = imageLoader
+
+        if let prevURL = previousImageURL {
+            if let cached = loader.cachedImage(for: prevURL) {
+                previousPreview = DisplayedPreview(url: prevURL, image: cached)
+            } else {
+                if previousPreview?.url != prevURL {
+                    previousPreview = nil
+                }
+                previousLoadTask = Task { [weak self] in
+                    guard let loaded = try? await loader.loadImage(at: prevURL) else { return }
+                    guard !Task.isCancelled, let self,
+                          self.showNeighborPreviews,
+                          self.previousImageURL == prevURL else { return }
+                    self.previousPreview = DisplayedPreview(url: prevURL, image: loaded)
+                }
+            }
+        } else {
+            previousPreview = nil
+        }
+
+        if let nextURL = nextImageURL {
+            if let cached = loader.cachedImage(for: nextURL) {
+                nextPreview = DisplayedPreview(url: nextURL, image: cached)
+            } else {
+                if nextPreview?.url != nextURL {
+                    nextPreview = nil
+                }
+                nextLoadTask = Task { [weak self] in
+                    guard let loaded = try? await loader.loadImage(at: nextURL) else { return }
+                    guard !Task.isCancelled, let self,
+                          self.showNeighborPreviews,
+                          self.nextImageURL == nextURL else { return }
+                    self.nextPreview = DisplayedPreview(url: nextURL, image: loaded)
+                }
+            }
+        } else {
+            nextPreview = nil
+        }
+    }
+
     // MARK: - Navigation & Zoom
 
     func nextImage() {
@@ -278,6 +408,16 @@ final class ReviewState {
     func toggleZoom() {
         guard currentLoadedImage != nil else { return }
         isZoomedToActualSize.toggle()
+    }
+
+    func toggleNeighborPreviews() {
+        showNeighborPreviews.toggle()
+        userDefaults.set(showNeighborPreviews, forKey: DefaultsKey.showNeighborPreviews)
+        if showNeighborPreviews {
+            loadNeighborPreviews()
+        } else {
+            clearNeighborPreviews()
+        }
     }
 
     func jumpBy(_ delta: Int) {
@@ -358,6 +498,7 @@ final class ReviewState {
             currentIndex = 0
         }
         persistReviewPosition()
+        loadNeighborPreviews()
 
         let snapshotURLs = images
         let snapshotIndex = currentIndex
@@ -412,6 +553,7 @@ final class ReviewState {
             loadCurrentImage()
         } else {
             persistReviewPosition()
+            loadNeighborPreviews()
         }
     }
 
@@ -437,6 +579,7 @@ final class ReviewState {
             loadCurrentImage()
         } else {
             persistReviewPosition()
+            loadNeighborPreviews()
         }
     }
 }
